@@ -328,15 +328,18 @@ function heartbeat() {
     onlineAt: Date.now(), room: roomCode || ""
   }, { merge: true }).catch(function () {});
 }
-setInterval(heartbeat, 10000);
+setInterval(heartbeat, 20000);
 window.addEventListener("beforeunload", function () {
   if (me.name) db.collection("players").doc(me.id).set({ onlineAt: 0 }, { merge: true });
 });
 
+var lobbyUnsubs = [];
 function listenLobbyData() {
-  db.collection("players").onSnapshot(function (snap) { applyPlayers(snap); },
-    function () { pollLobbyData(); });
-  db.collection("rooms").onSnapshot(function (snap) {
+  lobbyUnsubs.forEach(function (u) { try { u(); } catch (e) {} });
+  lobbyUnsubs = [];
+  lobbyUnsubs.push(db.collection("players").onSnapshot(function (snap) { applyPlayers(snap); },
+    function () { pollLobbyData(); }));
+  lobbyUnsubs.push(db.collection("rooms").onSnapshot(function (snap) {
     openRooms = [];
     snap.forEach(function (d) {
       var r = d.data();
@@ -346,19 +349,20 @@ function listenLobbyData() {
       }
     });
     renderRooms();
-  }, function () { pollLobbyData(); });
-  db.collection("joinRequests").where("toHostId", "==", me.id).onSnapshot(function (snap) {
+  }, function () { pollLobbyData(); }));
+  lobbyUnsubs.push(db.collection("joinRequests").where("toHostId", "==", me.id).onSnapshot(function (snap) {
     joinRequests = [];
     snap.forEach(function (d) {
       var r = d.data(); r.id = d.id;
       if (Date.now() - (r.createdAt || 0) < 30 * 60 * 1000) joinRequests.push(r);
     });
     renderJoinRequests();
-  }, function () {});
-  db.collection("joinRequests").where("fromId", "==", me.id).onSnapshot(function (snap) {
+  }, function () {}));
+  lobbyUnsubs.push(db.collection("joinRequests").where("fromId", "==", me.id).onSnapshot(function (snap) {
     snap.forEach(function (d) {
       var r = d.data();
       if (r.status === "accepted" && !roomCode && Date.now() - r.createdAt < 30 * 60 * 1000) {
+        db.collection("joinRequests").doc(d.id).update({ status: "joined" }).catch(function () {});
         toast("Host ne accept kar liya! Room join ho raha hai");
         joinRoom(r.roomCode);
       } else if (r.status === "declined" && requestedRooms[r.roomCode]) {
@@ -366,8 +370,8 @@ function listenLobbyData() {
         toast("Host ne request decline kar di");
       }
     });
-  }, function () {});
-  db.collection("invites").where("toId", "==", me.id).onSnapshot(function (snap) {
+  }, function () {}));
+  lobbyUnsubs.push(db.collection("invites").where("toId", "==", me.id).onSnapshot(function (snap) {
     snap.forEach(function (d) {
       var inv = d.data();
       if (inv.status === "pending" && Date.now() - inv.createdAt < 5 * 60 * 1000 && !roomCode) {
@@ -376,7 +380,7 @@ function listenLobbyData() {
         $("invite-pop").classList.remove("hidden");
       }
     });
-  });
+  }));
 }
 
 function applyPlayers(snap) {
@@ -385,7 +389,7 @@ function applyPlayers(snap) {
   snap.forEach(function (d) {
     var p = d.data();
     if (!p.name || !p.username) return; // demo/old users hidden
-    var online = now - (p.onlineAt || 0) < 45000;
+    var online = now - (p.onlineAt || 0) < 60000;
     var entry = { id: d.id, name: p.name, username: p.username || "", photo: p.photo || "", room: p.room || "", online: online, onlineAt: p.onlineAt || 0 };
     if (d.id !== me.id) {
       allPlayers.push(entry);
@@ -428,10 +432,12 @@ function pollRoom() {
   db.collection("rooms").doc(roomCode).get({ source: "server" }).then(function (doc) {
     if (!doc.exists) return;
     var fresh = doc.data();
+    if (room && room.game && fresh.game && fresh.game.version < room.game.version) return;
     if (JSON.stringify(fresh) !== JSON.stringify(room)) { room = fresh; renderRoom(); }
   }).catch(function () {});
 }
-setInterval(function () { pollLobbyData(); pollRoom(); }, 2000);
+setInterval(pollRoom, 3000);
+setInterval(pollLobbyData, 12000);
 document.addEventListener("visibilitychange", function () {
   if (!document.hidden) { heartbeat(); pollLobbyData(); pollRoom(); }
 });
@@ -557,11 +563,19 @@ function makeCode() {
   return code;
 }
 function createRoom() {
-  roomCode = makeCode(); invitedIds = {};
-  db.collection("rooms").doc(roomCode).set({
-    hostId: me.id, hostName: me.name, status: "lobby",
-    players: [{ id: me.id, name: me.name, username: me.username, photo: me.photo || "" }], game: null, createdAt: Date.now(), updatedAt: Date.now()
-  }).then(function () { enterRoom(); heartbeat(); })
+  invitedIds = {};
+  var attempt = function () {
+    roomCode = makeCode();
+    return db.collection("rooms").doc(roomCode).get({ source: "server" }).then(function (doc) {
+      if (doc.exists) return attempt();
+      return db.collection("rooms").doc(roomCode).set({
+        hostId: me.id, hostName: me.name, status: "lobby",
+        players: [{ id: me.id, name: me.name, username: me.username, photo: me.photo || "" }],
+        game: null, createdAt: Date.now(), updatedAt: Date.now()
+      });
+    });
+  };
+  attempt().then(function () { enterRoom(); heartbeat(); })
     .catch(function () { toast("Could not create room. Check internet."); roomCode = null; });
 }
 function joinRoom(code) {
@@ -572,9 +586,9 @@ function joinRoom(code) {
     return tx.get(ref).then(function (doc) {
       if (!doc.exists) throw new Error("Room not found. Check the code.");
       var r = doc.data();
-      if (r.status !== "lobby") throw new Error("Game already started in this room.");
       var players = r.players || [];
-      if (players.some(function (p) { return p.id === me.id; })) return;
+      if (players.some(function (p) { return p.id === me.id; })) return; // rejoin own room
+      if (r.status !== "lobby") throw new Error("Game already started in this room.");
       if (players.length >= 8) throw new Error("Room is full (8 players).");
       players.push({ id: me.id, name: me.name, username: me.username, photo: me.photo || "" });
       tx.update(ref, { players: players, updatedAt: Date.now() });
@@ -583,6 +597,8 @@ function joinRoom(code) {
     .catch(function (e) { toast(e.message || "Could not join room."); });
 }
 function enterRoom() {
+  localStorage.setItem("thulla-last-room", roomCode);
+  prevGameSnap = null;
   if (roomUnsub) roomUnsub();
   roomUnsub = db.collection("rooms").doc(roomCode).onSnapshot(function (doc) {
     if (!doc.exists) { toast("Room closed"); leaveRoom(false); return; }
@@ -593,7 +609,8 @@ function enterRoom() {
 function leaveRoom(removeMe) {
   var code = roomCode;
   if (roomUnsub) { roomUnsub(); roomUnsub = null; }
-  roomCode = null; room = null; invitedIds = {};
+  roomCode = null; room = null; invitedIds = {}; prevGameSnap = null;
+  localStorage.removeItem("thulla-last-room");
   if (removeMe && code) {
     var ref = db.collection("rooms").doc(code);
     db.runTransaction(function (tx) {
@@ -661,6 +678,7 @@ function startGame() {
     if (!doc.exists) return;
     room = doc.data();
     if (room.players.length < 2) { renderRoom(); toast("Wait — only " + room.players.length + " player in room"); return; }
+    prevGameSnap = null;
     var game = E.startGame(room.players);
     return db.collection("rooms").doc(roomCode).update({ status: "playing", game: game, updatedAt: Date.now() });
   }).catch(function () { toast("Could not start. Check internet."); });
@@ -673,6 +691,8 @@ function startGameOld() {
 }
 function playAgain() {
   if (!isHost()) return;
+  if (room.players.length < 2) { toast("Play again ke liye kam se kam 2 players chahiye"); return; }
+  prevGameSnap = null;
   var game = E.startGame(room.players);
   db.collection("rooms").doc(roomCode).update({ status: "playing", game: game, updatedAt: Date.now() })
     .catch(function () { toast("Could not restart. Check internet."); });
@@ -783,15 +803,15 @@ function renderGame(game) {
     return '<div data-card="' + card + '">' + cardHtml(card, cls) + "</div>";
   }).join("") : "";
   $("hand").querySelectorAll("[data-card]").forEach(function (el) {
-    el.onclick = function () { soundSwipe(); playMyCard(el.getAttribute("data-card")); };
+    el.onclick = function () { soundSwipe(); submitMove(me.id, el.getAttribute("data-card")); };
   });
   if (meP && meP.out) $("turn-banner").textContent = "✅ You are safe! Watching the game…";
 }
 
-function playMyCard(card) {
+function submitMove(pid, card) {
   if (!room || !room.game) return;
   var game = JSON.parse(JSON.stringify(room.game));
-  try { E.playCard(game, me.id, card); }
+  try { E.playCard(game, pid, card); }
   catch (e) { toast("You must follow the suit if you have it"); return; }
   var status = game.status === "finished" ? "finished" : "playing";
   // Optimistic local render, then sync. Transaction guards against stale state.
@@ -808,6 +828,23 @@ function playMyCard(card) {
   }).catch(function () { toast("Move not saved — check internet"); });
 }
 
+var turnWatch = { key: "", since: 0 };
+setInterval(function () {
+  if (!room || room.status !== "playing" || !room.game || !isHost()) return;
+  var g = room.game;
+  if (g.status !== "playing") return;
+  var key = roomCode + ":" + g.version + ":" + g.turn;
+  if (turnWatch.key !== key) { turnWatch = { key: key, since: Date.now() }; return; }
+  if (Date.now() - turnWatch.since > 90000) {
+    var turnPlayer = g.players[g.turn];
+    var legal = E.legalCards(g, turnPlayer.id);
+    if (legal.length) {
+      toast(turnPlayer.name + " ki baari auto-play ho gayi (90 sec se gayab)");
+      turnWatch = { key: "", since: 0 };
+      submitMove(turnPlayer.id, legal[Math.floor(Math.random() * legal.length)]);
+    }
+  }
+}, 5000);
 function renderResult(game) {
   var rows = game.finishOrder.map(function (pid, i) {
     var p = game.players.find(function (x) { return x.id === pid; });
@@ -839,7 +876,7 @@ function claimUsername(username, pin) {
   });
 }
 function finishSetup() {
-  saveMe(); heartbeat(); renderMyProfile(); show("home"); pollLobbyData();
+  saveMe(); heartbeat(); listenLobbyData(); renderMyProfile(); show("home"); pollLobbyData();
   toast("ID ban gayi: @" + me.username);
 }
 $("setup-create").onclick = function () {
@@ -943,7 +980,7 @@ $("copy-code").onclick = function () {
   toast("Code copied: " + roomCode);
 };
 $("share-code").onclick = function () {
-  var text = "Join my Thulla game! Open " + location.href.split("?")[0] +
+  var text = "Join my Thulla game! Open https://maher-kashif99.github.io/thulla-game/ " +
     " and enter room code: " + roomCode;
   if (navigator.share) navigator.share({ title: "Thulla Game", text: text }).catch(function () {});
   else if (navigator.clipboard) { navigator.clipboard.writeText(text); toast("Invite copied — paste it to friends"); }
@@ -972,6 +1009,19 @@ else {
 listenLobbyData();
 var urlCode = new URLSearchParams(location.search).get("room");
 if (urlCode && me.username) joinRoom(urlCode);
+else if (me.username) {
+  var lastRoom = localStorage.getItem("thulla-last-room");
+  if (lastRoom) {
+    db.collection("rooms").doc(lastRoom).get({ source: "server" }).then(function (doc) {
+      if (!doc.exists) { localStorage.removeItem("thulla-last-room"); return; }
+      var r = doc.data();
+      var mine = (r.players || []).some(function (p) { return p.id === me.id; });
+      var fresh = Date.now() - (r.updatedAt || r.createdAt || 0) < 30 * 60 * 1000;
+      if (mine && fresh && r.status !== "finished") { roomCode = lastRoom; enterRoom(); }
+      else localStorage.removeItem("thulla-last-room");
+    }).catch(function () {});
+  }
+}
 </script>
 </body>
 </html>

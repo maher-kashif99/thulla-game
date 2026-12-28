@@ -190,7 +190,7 @@
     }
     var playedIds = state.trick.map(function (t) { return t.pid; });
     state.turn = nextActiveIndex(state, idx, playedIds);
-    state.event = player.name + " played " + card;
+    state.event = player.name + " played " + rankOf(card) + " of " + ({S:"Spades",H:"Hearts",D:"Diamonds",C:"Clubs"})[suitOf(card)];
     return state;
   }
 
