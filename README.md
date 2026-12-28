@@ -22,7 +22,13 @@ An Android APK is also in this repo: `Thulla-Game.apk`.
 - **Open rooms list** — join any waiting room with one tap
 - **Room invite code** — share a 6-letter code, only your friends join
 - **In-app invites** — invite online friends, they get a popup to accept
-- **3 to 8 players** — 4, 5, 6, 7 or 8 friends, cards dealt automatically
+- **2 to 8 players** — cards dealt automatically; in 2-player mode a random
+  26 cards are picked from the 52 and dealt 13 each, nobody knows which
+  cards stayed out
+- **Permanent player ID** — every friend sets a username once (with a PIN to
+  recover it on a new phone); the same ID shows in every match
+- **Profile picture & settings** — set your photo and name so friends know
+  whose ID it is
 - **Real Thulla rules** — follow suit, thulla pickup, getting away, Bhabhi
 - **Live table** — every thrown card appears on every screen instantly
 - **Your cards stay private** — only you see your hand

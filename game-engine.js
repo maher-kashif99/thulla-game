@@ -35,6 +35,14 @@
   // players: [{id, name}] in seating order. Returns fresh game state.
   function startGame(players, rng) {
     var deck = shuffledDeck(rng);
+    if (players.length === 2) {
+      // 2-player mode: random 26 cards from the 52 (13 each), nobody knows
+      // which cards stayed out. Ace of Spades is always included so the
+      // first-trick rule works.
+      var rest = deck.filter(function (c) { return c !== "S-A"; }).slice(0, 25);
+      deck = shuffledDeck(rng).filter(function (c) { return rest.indexOf(c) !== -1 || c === "S-A"; });
+      // deck now holds exactly the chosen 26 in shuffled order
+    }
     var ps = players.map(function (p) {
       return { id: p.id, name: p.name, hand: [], out: false, finish: 0 };
     });

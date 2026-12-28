@@ -74,6 +74,13 @@
     background:#111; color:#fff; padding:11px 18px; border-radius:24px; font-size:14px;
     z-index:60; opacity:0; transition:opacity .25s; pointer-events:none; max-width:90vw; text-align:center; }
   .toast.show { opacity:.95; }
+  .avatar { width:38px; height:38px; border-radius:50%; object-fit:cover; flex:none;
+    background:#14532d; border:2px solid rgba(255,213,77,.6); display:inline-flex;
+    align-items:center; justify-content:center; font-weight:800; color:#ffd54d; font-size:16px; }
+  .avatar.big { width:96px; height:96px; font-size:38px; }
+  .uname { font-size:12px; opacity:.75; }
+  input[type=password], input[type=file] { width:100%; padding:12px; border-radius:10px;
+    border:1px solid #2e7d52; background:#08301c; color:#fff; font-size:16px; margin-bottom:10px; }
   .result-line { display:flex; justify-content:space-between; padding:9px 4px;
     border-bottom:1px solid rgba(255,255,255,.1); font-size:16px; }
 </style>
@@ -81,7 +88,7 @@
 <body>
 <div class="wrap">
   <h1>♠ Thulla Game</h1>
-  <div class="sub">Bhabhi with friends • 3–8 players • room invite</div>
+  <div class="sub">Bhabhi with friends • 2–8 players • room invite</div>
 
   <!-- NAME SETUP -->
   <div id="screen-name" class="hidden">
@@ -92,8 +99,44 @@
     </div>
   </div>
 
+  
+  <!-- ID SETUP -->
+  <div id="screen-setup" class="hidden">
+    <div class="card-box" style="text-align:center">
+      <h2>👤 Apni ID banao</h2>
+      <div id="setup-avatar"></div>
+      <input type="file" id="setup-photo" accept="image/*" style="margin-top:10px">
+      <input type="text" id="setup-name" placeholder="Apna naam (e.g. Kashif Ali)" maxlength="20">
+      <input type="text" id="setup-username" placeholder="Username / ID (e.g. kashif99)" maxlength="16" autocapitalize="none">
+      <input type="password" id="setup-pin" placeholder="4-digit PIN (ID wapas lane ke liye)" maxlength="4" inputmode="numeric">
+      <button id="setup-create">Create My ID</button>
+      <button id="setup-login-toggle" class="secondary">Pehle se ID hai? Login karo</button>
+    </div>
+    <div class="card-box hidden" id="login-box">
+      <h2>ID Login</h2>
+      <input type="text" id="login-username" placeholder="Username / ID" maxlength="16" autocapitalize="none">
+      <input type="password" id="login-pin" placeholder="4-digit PIN" maxlength="4" inputmode="numeric">
+      <button id="login-btn">Login</button>
+    </div>
+  </div>
+
+  <!-- SETTINGS -->
+  <div id="screen-settings" class="hidden">
+    <div class="card-box" style="text-align:center">
+      <h2>⚙️ Profile Settings</h2>
+      <div id="settings-avatar"></div>
+      <input type="file" id="settings-photo" accept="image/*" style="margin-top:10px">
+      <input type="text" id="settings-name" placeholder="Apna naam" maxlength="20">
+      <input type="text" id="settings-username" placeholder="Username / ID" maxlength="16" autocapitalize="none">
+      <input type="password" id="settings-pin" placeholder="Naya PIN (khaali chhodo agar wohi rakhna hai)" maxlength="4" inputmode="numeric">
+      <button id="settings-save">Save Settings</button>
+      <button id="settings-back" class="secondary">Back</button>
+    </div>
+  </div>
+
   <!-- HOME -->
   <div id="screen-home" class="hidden">
+    <div class="card-box"><div id="my-profile"></div></div>
     <div class="card-box">
       <h2>👥 Friends</h2>
       <div id="online-list"><div class="empty">Loading…</div></div>
@@ -108,7 +151,7 @@
       <input type="text" id="join-code" class="code" placeholder="CODE" maxlength="6">
       <button id="join-room" class="secondary">Join Room</button>
     </div>
-    <button id="change-name" class="secondary">Change my name</button>
+    <button id="open-settings" class="secondary">⚙️ Profile Settings</button>
   </div>
 
   <!-- LOBBY -->
@@ -130,7 +173,7 @@
       <div id="invite-list"><div class="empty">No friend online right now</div></div>
     </div>
     <button id="start-game">Start Game</button>
-    <div class="empty" id="lobby-wait">Waiting for the host to start… (minimum 3 players)</div>
+    <div class="empty" id="lobby-wait">Waiting for the host to start… (minimum 2 players)</div>
     <button id="refresh-lobby" class="secondary">🔄 Refresh</button>
     <button id="leave-lobby" class="secondary">Leave room</button>
   </div>
@@ -193,8 +236,57 @@ var SUIT_NAME = { S: "Hukam", H: "Paan", D: "Eent", C: "Chirya" };
 
 var me = {
   id: localStorage.getItem("thulla-id") || null,
-  name: localStorage.getItem("thulla-name") || ""
+  name: localStorage.getItem("thulla-name") || "",
+  username: localStorage.getItem("thulla-username") || "",
+  photo: localStorage.getItem("thulla-photo") || ""
 };
+function saveMe() {
+  localStorage.setItem("thulla-id", me.id);
+  localStorage.setItem("thulla-name", me.name);
+  localStorage.setItem("thulla-username", me.username);
+  if (me.photo) localStorage.setItem("thulla-photo", me.photo);
+  else localStorage.removeItem("thulla-photo");
+}
+function avatarHtml(name, photo, big) {
+  if (photo) return '<img class="avatar' + (big ? " big" : "") + '" src="' + photo + '" alt="">';
+  var initial = (name || "?").trim().charAt(0).toUpperCase() || "?";
+  return '<span class="avatar' + (big ? " big" : "") + '">' + esc(initial) + "</span>";
+}
+function pinHash(pin) {
+  return crypto.subtle.digest("SHA-256", new TextEncoder().encode("thulla:" + pin))
+    .then(function (buf) {
+      return Array.from(new Uint8Array(buf)).map(function (b) {
+        return b.toString(16).padStart(2, "0");
+      }).join("");
+    });
+}
+function readPhotoFile(file) {
+  return new Promise(function (resolve, reject) {
+    var img = new Image();
+    img.onload = function () {
+      var size = 160, canvas = document.createElement("canvas");
+      canvas.width = size; canvas.height = size;
+      var ctx = canvas.getContext("2d");
+      var side = Math.min(img.width, img.height);
+      ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, size, size);
+      resolve(canvas.toDataURL("image/jpeg", 0.75));
+    };
+    img.onerror = reject;
+    img.src = URL.createObjectURL(file);
+  });
+}
+var pendingPhoto = "";
+function wirePhotoInput(inputId, avatarBoxId) {
+  $(inputId).onchange = function () {
+    var file = this.files && this.files[0];
+    if (!file) return;
+    readPhotoFile(file).then(function (dataUrl) {
+      pendingPhoto = dataUrl;
+      $(avatarBoxId).innerHTML = avatarHtml(me.name, dataUrl, true);
+      toast("Photo select ho gayi — Save dabao");
+    }).catch(function () { toast("Photo nahi parhi gayi, doosri try karo"); });
+  };
+}
 if (!me.id) {
   me.id = "p" + Math.random().toString(36).slice(2, 10);
   localStorage.setItem("thulla-id", me.id);
@@ -211,7 +303,7 @@ function toast(msg) {
   setTimeout(function () { t.classList.remove("show"); }, 2600);
 }
 function show(screen) {
-  ["name", "home", "lobby", "game", "result"].forEach(function (s) {
+  ["name", "setup", "settings", "home", "lobby", "game", "result"].forEach(function (s) {
     $("screen-" + s).classList.toggle("hidden", s !== screen);
   });
 }
@@ -225,7 +317,8 @@ function cardHtml(card, extraClass) {
 function heartbeat() {
   if (!me.name) return;
   db.collection("players").doc(me.id).set({
-    name: me.name, onlineAt: Date.now(), room: roomCode || ""
+    name: me.name, username: me.username, photo: me.photo || "",
+    onlineAt: Date.now(), room: roomCode || ""
   }, { merge: true }).catch(function () {});
 }
 setInterval(heartbeat, 10000);
@@ -266,7 +359,7 @@ function applyPlayers(snap) {
     var p = d.data();
     if (!p.name) return;
     var online = now - (p.onlineAt || 0) < 45000;
-    var entry = { id: d.id, name: p.name, room: p.room || "", online: online, onlineAt: p.onlineAt || 0 };
+    var entry = { id: d.id, name: p.name, username: p.username || "", photo: p.photo || "", room: p.room || "", online: online, onlineAt: p.onlineAt || 0 };
     if (d.id !== me.id) {
       allPlayers.push(entry);
       if (online) onlinePlayers.push(entry);
@@ -322,8 +415,10 @@ function renderOnline() {
   if (!allPlayers.length) { el.innerHTML = '<div class="empty">No friend has joined yet. Share the app!</div>'; return; }
   el.innerHTML = allPlayers.map(function (p) {
     var badge = p.online ? (p.room ? "in a room" : "online") : lastSeenText(p.onlineAt);
-    return '<div class="player-line"><span class="dot' + (p.online ? "" : " off") + '"></span>' +
-      esc(p.name) + '<span class="badge">' + badge + "</span></div>";
+    return '<div class="player-line">' + avatarHtml(p.name, p.photo) +
+      '<span><span class="dot' + (p.online ? "" : " off") + '" style="display:inline-block;margin-right:5px"></span>' +
+      esc(p.name) + (p.username ? '<br><span class="uname">@' + esc(p.username) + "</span>" : "") +
+      '</span><span class="badge">' + badge + "</span></div>";
   }).join("");
 }
 function renderRooms() {
@@ -346,7 +441,7 @@ function renderInviteList() {
   if (!list.length) { el.innerHTML = '<div class="empty">No friend online right now</div>'; return; }
   el.innerHTML = list.map(function (p) {
     var sent = invitedIds[p.id];
-    return '<div class="player-line"><span class="dot"></span>' + esc(p.name) +
+    return '<div class="player-line">' + avatarHtml(p.name, p.photo) + esc(p.name) +
       '<button class="small" style="margin-left:auto" data-invite="' + p.id + '"' +
       (sent ? " disabled" : "") + ">" + (sent ? "Invited ✓" : "Invite") + "</button></div>";
   }).join("");
@@ -373,7 +468,7 @@ function createRoom() {
   roomCode = makeCode(); invitedIds = {};
   db.collection("rooms").doc(roomCode).set({
     hostId: me.id, hostName: me.name, status: "lobby",
-    players: [{ id: me.id, name: me.name }], game: null, createdAt: Date.now()
+    players: [{ id: me.id, name: me.name, username: me.username, photo: me.photo || "" }], game: null, createdAt: Date.now()
   }).then(function () { enterRoom(); heartbeat(); })
     .catch(function () { toast("Could not create room. Check internet."); roomCode = null; });
 }
@@ -389,7 +484,7 @@ function joinRoom(code) {
       var players = r.players || [];
       if (players.some(function (p) { return p.id === me.id; })) return;
       if (players.length >= 8) throw new Error("Room is full (8 players).");
-      players.push({ id: me.id, name: me.name });
+      players.push({ id: me.id, name: me.name, username: me.username, photo: me.photo || "" });
       tx.update(ref, { players: players });
     });
   }).then(function () { roomCode = code; enterRoom(); heartbeat(); })
@@ -425,6 +520,19 @@ function leaveRoom(removeMe) {
 }
 function isHost() { return room && room.hostId === me.id; }
 
+function playerInfo(pid, fallback) {
+  if (pid === me.id) return { name: me.name, username: me.username, photo: me.photo };
+  var found = allPlayers.find(function (p) { return p.id === pid; });
+  if (found) return found;
+  return fallback || { name: "Player", username: "", photo: "" };
+}
+function renderMyProfile() {
+  var el = $("my-profile");
+  if (!el) return;
+  el.innerHTML = '<div class="player-line">' + avatarHtml(me.name, me.photo) +
+    "<span><b>" + esc(me.name) + '</b><br><span class="uname">@' + esc(me.username) +
+    '</span></span><span class="badge">your ID</span></div>';
+}
 function renderRoom() {
   if (!room) return;
   if (room.status === "lobby") {
@@ -432,14 +540,17 @@ function renderRoom() {
     $("lobby-code").textContent = roomCode;
     $("lobby-count").textContent = room.players.length;
     $("lobby-players").innerHTML = room.players.map(function (p) {
-      return '<div class="player-line"><span class="dot"></span>' + esc(p.name) +
+      var info = playerInfo(p.id, p);
+      return '<div class="player-line">' + avatarHtml(info.name, info.photo) +
+        "<span>" + esc(info.name) +
+        (info.username ? '<br><span class="uname">@' + esc(info.username) + "</span>" : "") + "</span>" +
         (p.id === room.hostId ? '<span class="badge">host</span>' : "") +
         (p.id === me.id ? '<span class="badge">you</span>' : "") + "</div>";
     }).join("");
     $("start-game").classList.toggle("hidden", !isHost());
-    $("start-game").disabled = room.players.length < 3;
-    $("start-game").textContent = room.players.length < 3
-      ? "Start Game (need " + (3 - room.players.length) + " more)" : "Start Game";
+    $("start-game").disabled = room.players.length < 2;
+    $("start-game").textContent = room.players.length < 2
+      ? "Start Game (need 1 more)" : "Start Game (" + room.players.length + " players)";
     $("lobby-wait").classList.toggle("hidden", isHost());
     renderInviteList();
   } else if (room.status === "playing" && room.game) {
@@ -454,7 +565,7 @@ function startGame() {
   db.collection("rooms").doc(roomCode).get({ source: "server" }).then(function (doc) {
     if (!doc.exists) return;
     room = doc.data();
-    if (room.players.length < 3) { renderRoom(); toast("Wait — only " + room.players.length + " players in room"); return; }
+    if (room.players.length < 2) { renderRoom(); toast("Wait — only " + room.players.length + " player in room"); return; }
     var game = E.startGame(room.players);
     return db.collection("rooms").doc(roomCode).update({ status: "playing", game: game });
   }).catch(function () { toast("Could not start. Check internet."); });
@@ -479,7 +590,9 @@ function renderGame(game) {
     if (p.id === me.id) return "";
     var cls = "opp" + (game.turn === i && game.status === "playing" ? " turn" : "") + (p.out ? " out" : "");
     var label = p.out ? "✅ Safe" : p.hand.length + " cards";
-    return '<div class="' + cls + '"><div class="nm">' + esc(p.name) + '</div><div class="ct">' + label + "</div></div>";
+    var info = playerInfo(p.id, p);
+    return '<div class="' + cls + '">' + avatarHtml(info.name, info.photo) +
+      '<div class="nm">' + esc(p.name) + '</div><div class="ct">' + label + "</div></div>";
   }).join("");
 
   $("event").textContent = game.event || "";
@@ -544,17 +657,104 @@ function renderResult(game) {
 }
 
 /* ---------- wiring ---------- */
-$("name-save").onclick = function () {
-  var name = $("name-input").value.trim();
-  if (!name) { toast("Write your name first"); return; }
-  if (/^[A-Za-z0-9]{6}$/.test(name) && /[0-9]/.test(name) && /[A-Za-z]/.test(name)) {
-    toast("Ye room code lag raha hai — apna naam likho, code baad mein dalna hai");
-    return;
+function validUsername(u) { return /^[a-z0-9_]{3,16}$/.test(u); }
+function claimUsername(username, pin) {
+  return pinHash(pin).then(function (hash) {
+    var ref = db.collection("usernames").doc(username);
+    return db.runTransaction(function (tx) {
+      return tx.get(ref).then(function (doc) {
+        if (doc.exists && doc.data().playerId !== me.id) {
+          throw new Error("Ye username pehle se liya hua hai, doosra choose karo");
+        }
+        tx.set(ref, { playerId: me.id, pinHash: hash, createdAt: Date.now() });
+      });
+    });
+  });
+}
+function finishSetup() {
+  saveMe(); heartbeat(); renderMyProfile(); show("home"); pollLobbyData();
+  toast("ID ban gayi: @" + me.username);
+}
+$("setup-create").onclick = function () {
+  var name = $("setup-name").value.trim();
+  var username = $("setup-username").value.trim().toLowerCase();
+  var pin = $("setup-pin").value.trim();
+  if (!name) { toast("Apna naam likho"); return; }
+  if (/^[A-Za-z0-9]{6}$/.test(name) && /[0-9]/.test(name)) {
+    toast("Naam ki jagah room code lag raha hai — apna naam likho"); return;
   }
-  me.name = name; localStorage.setItem("thulla-name", name);
-  heartbeat(); show("home");
+  if (!validUsername(username)) {
+    toast("Username 3-16 harf: sirf chhote harf, number ya _"); return;
+  }
+  if (!/^[0-9]{4}$/.test(pin)) { toast("PIN 4 number ka rakho"); return; }
+  me.name = name;
+  if (pendingPhoto) me.photo = pendingPhoto;
+  claimUsername(username, pin).then(function () {
+    me.username = username; pendingPhoto = ""; finishSetup();
+  }).catch(function (e) { toast(e.message || "ID nahi bani, internet check karo"); });
 };
-$("change-name").onclick = function () { $("name-input").value = me.name; show("name"); };
+$("setup-login-toggle").onclick = function () {
+  $("login-box").classList.toggle("hidden");
+};
+$("login-btn").onclick = function () {
+  var username = $("login-username").value.trim().toLowerCase();
+  var pin = $("login-pin").value.trim();
+  if (!validUsername(username) || !/^[0-9]{4}$/.test(pin)) {
+    toast("Username aur 4-digit PIN theek likho"); return;
+  }
+  pinHash(pin).then(function (hash) {
+    return db.collection("usernames").doc(username).get({ source: "server" })
+      .then(function (doc) {
+        if (!doc.exists) throw new Error("Ye ID mili nahi");
+        if (doc.data().pinHash !== hash) throw new Error("PIN galat hai");
+        me.id = doc.data().playerId; me.username = username;
+        return db.collection("players").doc(me.id).get({ source: "server" });
+      }).then(function (pdoc) {
+        var p = pdoc.exists ? pdoc.data() : {};
+        me.name = p.name || username; me.photo = p.photo || "";
+        finishSetup();
+      });
+  }).catch(function (e) { toast(e.message || "Login nahi hua, internet check karo"); });
+};
+$("open-settings").onclick = function () {
+  pendingPhoto = "";
+  $("settings-name").value = me.name;
+  $("settings-username").value = me.username;
+  $("settings-pin").value = "";
+  $("settings-avatar").innerHTML = avatarHtml(me.name, me.photo, true);
+  show("settings");
+};
+$("settings-back").onclick = function () { show("home"); };
+$("settings-save").onclick = function () {
+  var name = $("settings-name").value.trim();
+  var username = $("settings-username").value.trim().toLowerCase();
+  var pin = $("settings-pin").value.trim();
+  if (!name) { toast("Naam khaali nahi ho sakta"); return; }
+  if (!validUsername(username)) {
+    toast("Username 3-16 harf: sirf chhote harf, number ya _"); return;
+  }
+  if (pin && !/^[0-9]{4}$/.test(pin)) { toast("PIN 4 number ka rakho"); return; }
+  var oldUsername = me.username;
+  var apply = function () {
+    me.name = name; me.username = username;
+    if (pendingPhoto) me.photo = pendingPhoto;
+    pendingPhoto = ""; saveMe(); heartbeat(); renderMyProfile();
+    show("home"); toast("Settings save ho gayin");
+  };
+  if (username !== oldUsername || pin) {
+    claimUsername(username, pin || "0000").then(function () {
+      if (username !== oldUsername && oldUsername) {
+        db.collection("usernames").doc(oldUsername).delete().catch(function () {});
+      }
+      if (!pin && username !== oldUsername) {
+        toast("Username change ho gaya — PIN wohi purana nahi raha, naya PIN 0000 hai, settings se badal lo");
+      }
+      apply();
+    }).catch(function (e) { toast(e.message || "Save nahi hua"); });
+  } else apply();
+};
+wirePhotoInput("setup-photo", "setup-avatar");
+wirePhotoInput("settings-photo", "settings-avatar");
 $("create-room").onclick = createRoom;
 $("join-room").onclick = function () { joinRoom($("join-code").value); };
 $("start-game").onclick = startGame;
@@ -589,11 +789,15 @@ $("invite-decline").onclick = function () {
 };
 
 /* ---------- boot ---------- */
-if (me.name) { show("home"); heartbeat(); }
-else show("name");
+if (me.username && me.name) { show("home"); heartbeat(); renderMyProfile(); }
+else {
+  $("setup-name").value = me.name || "";
+  $("setup-avatar").innerHTML = avatarHtml(me.name, me.photo, true);
+  show("setup");
+}
 listenLobbyData();
 var urlCode = new URLSearchParams(location.search).get("room");
-if (urlCode && me.name) joinRoom(urlCode);
+if (urlCode && me.username) joinRoom(urlCode);
 </script>
 </body>
 </html>
