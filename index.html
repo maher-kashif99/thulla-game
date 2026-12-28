@@ -53,7 +53,13 @@
     min-height:150px; padding:14px; text-align:center; margin-bottom:12px; }
   .event { font-size:14px; color:#ffe082; min-height:20px; margin-bottom:10px; }
   .trick { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; }
-  .trick .slot { text-align:center; font-size:11px; opacity:.95; }
+  .trick .slot { text-align:center; font-size:12px; font-weight:700; opacity:.95; }
+  .trick .pcard { width:66px; height:94px; font-size:22px; border-radius:10px; }
+  .trick .slot.latest .pcard { outline:3px solid #ffd54d; animation:pop .35s ease; }
+  .trick.last .slot { opacity:.75; }
+  .trick-label { font-size:12px; opacity:.8; margin-bottom:6px; }
+  @keyframes pop { 0% { transform:scale(.5) translateY(26px); opacity:0; }
+    100% { transform:scale(1) translateY(0); opacity:1; } }
   .pcard { width:52px; height:74px; background:#fff; border-radius:8px; color:#111;
     display:flex; flex-direction:column; align-items:center; justify-content:center;
     font-weight:800; font-size:17px; box-shadow:0 3px 8px rgba(0,0,0,.4); margin:0 auto 3px; }
@@ -783,12 +789,19 @@ function renderGame(game) {
   }).join("");
 
   $("event").textContent = game.event || "";
-  var led = game.trick.length ? E.suitOf(game.trick[0].card) : null;
-  $("trick").innerHTML = game.trick.length ? game.trick.map(function (t) {
-    var p = game.players.find(function (x) { return x.id === t.pid; });
-    var thulla = E.suitOf(t.card) !== led ? "thulla" : "";
-    return '<div class="slot">' + cardHtml(t.card, thulla) + esc(p ? p.name : "") + "</div>";
-  }).join("") : '<div class="empty">Table is empty — leader plays first</div>';
+  var shown = game.trick.length ? game.trick : (game.lastTrick || []);
+  var led = shown.length ? E.suitOf(shown[0].card) : null;
+  var trickEl = $("trick");
+  trickEl.className = "trick" + (game.trick.length ? "" : " last");
+  trickEl.innerHTML = shown.length ?
+    (game.trick.length ? "" : '<div class="trick-label" style="flex-basis:100%">Last haath:</div>') +
+    shown.map(function (t, i) {
+      var p = game.players.find(function (x) { return x.id === t.pid; });
+      var thulla = E.suitOf(t.card) !== led ? "thulla" : "";
+      var latest = i === shown.length - 1 ? " latest" : "";
+      return '<div class="slot' + latest + '">' + cardHtml(t.card, thulla) + esc(p ? p.name : "") + "</div>";
+    }).join("")
+    : '<div class="empty">Table is empty — leader plays first</div>';
 
   var myTurn = game.status === "playing" && game.turn === myIdx;
   var turnPlayer = game.players[game.turn];

@@ -53,6 +53,7 @@
       status: "playing",
       players: ps,
       trick: [],           // [{pid, card}]
+      lastTrick: [],       // completed trick, shown until next lead
       leader: leader,      // index into players
       turn: leader,        // index into players
       trickNo: 1,
@@ -156,6 +157,7 @@
       if (leaderPlayer.hand.length === 0) markOut(state, leaderPlayer);
     }
 
+    state.lastTrick = state.trick.slice();
     state.trick = [];
     state.trickNo += 1;
     if (checkEnd(state)) return state;
@@ -174,6 +176,7 @@
     if (legal.indexOf(card) === -1) throw new Error("Illegal move: " + card);
     var idx = state.players.findIndex(function (p) { return p.id === pid; });
     var player = state.players[idx];
+    if (state.trick.length === 0) state.lastTrick = [];
     player.hand = player.hand.filter(function (c) { return c !== card; });
     state.trick.push({ pid: pid, card: card });
     state.version += 1;
