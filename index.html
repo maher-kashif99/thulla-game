@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Thulla Game — Play Bhabhi with Friends</title>
+<meta name="description" content="Thulla Game — play Thulla/Bhabhi online with friends. Create a room, invite friends, cards are shuffled and dealt, see every card thrown live. Developed By Maher Kashif Ali Purbana">
+<meta name="author" content="Maher Kashif Ali Purbana">
+<meta name="theme-color" content="#0b3d24">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: radial-gradient(ellipse at center, #11603a 0%, #0b3d24 55%, #062a18 100%);
+    color:#fff; min-height:100vh; }
+  .wrap { max-width:640px; margin:0 auto; padding:16px 14px 40px; }
+  h1 { font-size:26px; margin:6px 0 2px; text-align:center; color:#ffd54d; letter-spacing:.5px; }
+  .sub { text-align:center; opacity:.85; font-size:13px; margin-bottom:14px; }
+  .credit { text-align:center; font-size:12px; color:#ffd54d; opacity:.9; margin-top:18px; }
+  .card-box { background:rgba(0,0,0,.28); border:1px solid rgba(255,213,77,.35);
+    border-radius:16px; padding:16px; margin-bottom:14px; }
+  .card-box h2 { margin:0 0 10px; font-size:16px; color:#ffd54d; }
+  input[type=text] { width:100%; padding:12px; border-radius:10px; border:1px solid #2e7d52;
+    background:#08301c; color:#fff; font-size:16px; margin-bottom:10px; text-transform:none; }
+  input.code { text-transform:uppercase; letter-spacing:3px; text-align:center; font-weight:700; }
+  button { width:100%; padding:13px; border:none; border-radius:12px; font-size:16px; font-weight:700;
+    background:linear-gradient(180deg,#ffd54d,#f0b429); color:#3a2a00; cursor:pointer; margin-bottom:8px; }
+  button:active { transform:scale(.98); }
+  button.secondary { background:#14532d; color:#fff; border:1px solid #2e7d52; }
+  button.small { width:auto; padding:7px 14px; font-size:13px; margin:0; }
+  button:disabled { opacity:.45; }
+  .row { display:flex; gap:8px; } .row > * { flex:1; }
+  .player-line { display:flex; align-items:center; gap:8px; padding:8px 4px;
+    border-bottom:1px solid rgba(255,255,255,.08); font-size:15px; }
+  .player-line:last-child { border-bottom:none; }
+  .dot { width:10px; height:10px; border-radius:50%; background:#4ade80; flex:none; }
+  .dot.off { background:#666; }
+  .badge { margin-left:auto; font-size:12px; background:rgba(255,213,77,.18); color:#ffd54d;
+    padding:3px 9px; border-radius:20px; white-space:nowrap; }
+  .empty { opacity:.65; font-size:14px; text-align:center; padding:8px 0; }
+  .room-code { font-size:30px; font-weight:800; letter-spacing:5px; text-align:center; color:#ffd54d; }
+  .hidden { display:none !important; }
+  /* game table */
+  .opponents { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin-bottom:10px; }
+  .opp { background:rgba(0,0,0,.32); border:2px solid transparent; border-radius:14px;
+    padding:8px 12px; text-align:center; min-width:84px; }
+  .opp.turn { border-color:#ffd54d; box-shadow:0 0 14px rgba(255,213,77,.55); }
+  .opp.out { opacity:.45; }
+  .opp .nm { font-weight:700; font-size:14px; }
+  .opp .ct { font-size:12px; opacity:.85; }
+  .table { background:rgba(0,0,0,.25); border:1px dashed rgba(255,213,77,.4); border-radius:18px;
+    min-height:150px; padding:14px; text-align:center; margin-bottom:12px; }
+  .event { font-size:14px; color:#ffe082; min-height:20px; margin-bottom:10px; }
+  .trick { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; }
+  .trick .slot { text-align:center; font-size:11px; opacity:.95; }
+  .pcard { width:52px; height:74px; background:#fff; border-radius:8px; color:#111;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    font-weight:800; font-size:17px; box-shadow:0 3px 8px rgba(0,0,0,.4); margin:0 auto 3px; }
+  .pcard.red { color:#c62828; }
+  .pcard.thulla { outline:3px solid #ff5252; }
+  .hand-label { font-size:14px; margin:6px 2px; display:flex; justify-content:space-between; }
+  .hand { display:flex; flex-wrap:wrap; gap:7px; justify-content:center; }
+  .hand .pcard { width:56px; height:80px; cursor:pointer; transition:transform .12s; }
+  .hand .pcard.legal { outline:3px solid #ffd54d; transform:translateY(-6px); }
+  .hand .pcard.illegal { opacity:.45; }
+  .turn-banner { text-align:center; font-weight:800; font-size:17px; color:#ffd54d;
+    min-height:24px; margin-bottom:8px; }
+  .invite-pop { position:fixed; inset:0; background:rgba(0,0,0,.65); display:flex;
+    align-items:center; justify-content:center; z-index:50; padding:20px; }
+  .invite-pop .inner { background:#0e4d2c; border:2px solid #ffd54d; border-radius:18px;
+    padding:22px; max-width:360px; width:100%; text-align:center; }
+  .toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%);
+    background:#111; color:#fff; padding:11px 18px; border-radius:24px; font-size:14px;
+    z-index:60; opacity:0; transition:opacity .25s; pointer-events:none; max-width:90vw; text-align:center; }
+  .toast.show { opacity:.95; }
+  .result-line { display:flex; justify-content:space-between; padding:9px 4px;
+    border-bottom:1px solid rgba(255,255,255,.1); font-size:16px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>♠ Thulla Game</h1>
+  <div class="sub">Bhabhi with friends • 3–8 players • room invite</div>
+
+  <!-- NAME SETUP -->
+  <div id="screen-name" class="hidden">
+    <div class="card-box">
+      <h2>Your name</h2>
+      <input type="text" id="name-input" placeholder="e.g. Kashif" maxlength="20">
+      <button id="name-save">Start Playing</button>
+    </div>
+  </div>
+
+  <!-- HOME -->
+  <div id="screen-home" class="hidden">
+    <div class="card-box">
+      <h2>🟢 Friends online</h2>
+      <div id="online-list"><div class="empty">Loading…</div></div>
+    </div>
+    <div class="card-box">
+      <h2>🎴 Open rooms</h2>
+      <div id="rooms-list"><div class="empty">No open room right now. Create one!</div></div>
+    </div>
+    <button id="create-room">Create Room</button>
+    <div class="card-box">
+      <h2>Join with invite code</h2>
+      <input type="text" id="join-code" class="code" placeholder="CODE" maxlength="6">
+      <button id="join-room" class="secondary">Join Room</button>
+    </div>
+    <button id="change-name" class="secondary">Change my name</button>
+  </div>
+
+  <!-- LOBBY -->
+  <div id="screen-lobby" class="hidden">
+    <div class="card-box">
+      <h2 style="text-align:center">Room code — share with friends</h2>
+      <div class="room-code" id="lobby-code"></div>
+      <div class="row" style="margin-top:10px">
+        <button id="copy-code" class="secondary small" style="flex:1">Copy code</button>
+        <button id="share-code" class="secondary small" style="flex:1">Share invite</button>
+      </div>
+    </div>
+    <div class="card-box">
+      <h2>Players in room (<span id="lobby-count">0</span>/8)</h2>
+      <div id="lobby-players"></div>
+    </div>
+    <div class="card-box" id="invite-box">
+      <h2>Invite online friends</h2>
+      <div id="invite-list"><div class="empty">No friend online right now</div></div>
+    </div>
+    <button id="start-game">Start Game</button>
+    <div class="empty" id="lobby-wait">Waiting for the host to start… (minimum 3 players)</div>
+    <button id="leave-lobby" class="secondary">Leave room</button>
+  </div>
+
+  <!-- GAME -->
+  <div id="screen-game" class="hidden">
+    <div class="opponents" id="opponents"></div>
+    <div class="table">
+      <div class="event" id="event"></div>
+      <div class="trick" id="trick"></div>
+    </div>
+    <div class="turn-banner" id="turn-banner"></div>
+    <div class="hand-label"><span>🃏 Your cards</span><span id="hand-count"></span></div>
+    <div class="hand" id="hand"></div>
+    <button id="leave-game" class="secondary" style="margin-top:16px">Leave game</button>
+  </div>
+
+  <!-- RESULT -->
+  <div id="screen-result" class="hidden">
+    <div class="card-box">
+      <h2 style="text-align:center">🏆 Result</h2>
+      <div id="result-list"></div>
+    </div>
+    <button id="play-again">Play Again</button>
+    <div class="empty" id="result-wait">Waiting for the host…</div>
+    <button id="result-home" class="secondary">Back to home</button>
+  </div>
+
+  <div class="credit">Developed By Maher Kashif Ali Purbana</div>
+</div>
+
+<div id="invite-pop" class="invite-pop hidden">
+  <div class="inner">
+    <div style="font-size:40px">🎴</div>
+    <h2 id="invite-text" style="color:#ffd54d"></h2>
+    <button id="invite-accept">Join Room</button>
+    <button id="invite-decline" class="secondary">Decline</button>
+  </div>
+</div>
+<div id="toast" class="toast"></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+<script src="game-engine.js"></script>
+<script>
+"use strict";
+var FIREBASE_CONFIG = {
+  apiKey: "AIzaSyCFAzYoN39m4f_ZdI-c5k12S36enTcTWZo",
+  authDomain: "thulla-game-11d91.firebaseapp.com",
+  projectId: "thulla-game-11d91",
+  storageBucket: "thulla-game-11d91.firebasestorage.app",
+  messagingSenderId: "858034018049",
+  appId: "1:858034018049:web:dd3eeb4717fe724e736d00"
+};
+firebase.initializeApp(FIREBASE_CONFIG);
+var db = firebase.firestore();
+var E = window.ThullaEngine;
+var SUIT_GLYPH = { S: "♠", H: "♥", D: "♦", C: "♣" };
+var SUIT_NAME = { S: "Hukam", H: "Paan", D: "Eent", C: "Chirya" };
+
+var me = {
+  id: localStorage.getItem("thulla-id") || null,
+  name: localStorage.getItem("thulla-name") || ""
+};
+if (!me.id) {
+  me.id = "p" + Math.random().toString(36).slice(2, 10);
+  localStorage.setItem("thulla-id", me.id);
+}
+var roomCode = null, room = null, roomUnsub = null;
+var onlinePlayers = [], openRooms = [], currentInvite = null;
+var invitedIds = {};
+
+function $(id) { return document.getElementById(id); }
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+  return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+function toast(msg) {
+  var t = $("toast"); t.textContent = msg; t.classList.add("show");
+  setTimeout(function () { t.classList.remove("show"); }, 2600);
+}
+function show(screen) {
+  ["name", "home", "lobby", "game", "result"].forEach(function (s) {
+    $("screen-" + s).classList.toggle("hidden", s !== screen);
+  });
+}
+function cardHtml(card, extraClass) {
+  var red = (E.suitOf(card) === "H" || E.suitOf(card) === "D") ? " red" : "";
+  return '<div class="pcard' + red + " " + (extraClass || "") + '"><div>' +
+    E.rankOf(card) + "</div><div>" + SUIT_GLYPH[E.suitOf(card)] + "</div></div>";
+}
+
+/* ---------- presence ---------- */
+function heartbeat() {
+  if (!me.name) return;
+  db.collection("players").doc(me.id).set({
+    name: me.name, onlineAt: Date.now(), room: roomCode || ""
+  }, { merge: true }).catch(function () {});
+}
+setInterval(heartbeat, 20000);
+window.addEventListener("beforeunload", function () {
+  if (me.name) db.collection("players").doc(me.id).set({ onlineAt: 0 }, { merge: true });
+});
+
+function listenLobbyData() {
+  db.collection("players").onSnapshot(function (snap) {
+    var now = Date.now();
+    onlinePlayers = [];
+    snap.forEach(function (d) {
+      var p = d.data();
+      if (d.id !== me.id && p.name && now - (p.onlineAt || 0) < 60000) {
+        onlinePlayers.push({ id: d.id, name: p.name, room: p.room || "" });
+      }
+    });
+    renderOnline(); renderInviteList();
+  });
+  db.collection("rooms").onSnapshot(function (snap) {
+    openRooms = [];
+    snap.forEach(function (d) {
+      var r = d.data();
+      if (r.status === "lobby" && (r.players || []).length < 8 &&
+          Date.now() - (r.createdAt || 0) < 2 * 60 * 60 * 1000) {
+        openRooms.push({ code: d.id, hostName: r.hostName, count: (r.players || []).length });
+      }
+    });
+    renderRooms();
+  });
+  db.collection("invites").where("toId", "==", me.id).onSnapshot(function (snap) {
+    snap.forEach(function (d) {
+      var inv = d.data();
+      if (inv.status === "pending" && Date.now() - inv.createdAt < 5 * 60 * 1000 && !roomCode) {
+        currentInvite = { id: d.id, roomCode: inv.roomCode };
+        $("invite-text").textContent = inv.fromName + " invited you to play Thulla!";
+        $("invite-pop").classList.remove("hidden");
+      }
+    });
+  });
+}
+
+function renderOnline() {
+  var el = $("online-list");
+  if (!onlinePlayers.length) { el.innerHTML = '<div class="empty">No friend online right now</div>'; return; }
+  el.innerHTML = onlinePlayers.map(function (p) {
+    return '<div class="player-line"><span class="dot"></span>' + esc(p.name) +
+      (p.room ? '<span class="badge">in a room</span>' : '<span class="badge">online</span>') + "</div>";
+  }).join("");
+}
+function renderRooms() {
+  var el = $("rooms-list");
+  if (!openRooms.length) { el.innerHTML = '<div class="empty">No open room right now. Create one!</div>'; return; }
+  el.innerHTML = openRooms.map(function (r) {
+    return '<div class="player-line">🎴 ' + esc(r.hostName) + "'s room" +
+      '<span class="badge">' + r.count + '/8 players</span>' +
+      '<button class="small" data-join="' + r.code + '">Join</button></div>';
+  }).join("");
+  el.querySelectorAll("[data-join]").forEach(function (b) {
+    b.onclick = function () { joinRoom(b.getAttribute("data-join")); };
+  });
+}
+function renderInviteList() {
+  var el = $("invite-list");
+  if (!el || !room) return;
+  var inRoom = (room.players || []).map(function (p) { return p.id; });
+  var list = onlinePlayers.filter(function (p) { return inRoom.indexOf(p.id) === -1; });
+  if (!list.length) { el.innerHTML = '<div class="empty">No friend online right now</div>'; return; }
+  el.innerHTML = list.map(function (p) {
+    var sent = invitedIds[p.id];
+    return '<div class="player-line"><span class="dot"></span>' + esc(p.name) +
+      '<button class="small" style="margin-left:auto" data-invite="' + p.id + '"' +
+      (sent ? " disabled" : "") + ">" + (sent ? "Invited ✓" : "Invite") + "</button></div>";
+  }).join("");
+  el.querySelectorAll("[data-invite]").forEach(function (b) {
+    b.onclick = function () { sendInvite(b.getAttribute("data-invite")); };
+  });
+}
+function sendInvite(toId) {
+  invitedIds[toId] = true; renderInviteList();
+  db.collection("invites").add({
+    toId: toId, fromId: me.id, fromName: me.name,
+    roomCode: roomCode, status: "pending", createdAt: Date.now()
+  }).then(function () { toast("Invite sent"); })
+    .catch(function () { toast("Invite failed, try again"); });
+}
+
+/* ---------- rooms ---------- */
+function makeCode() {
+  var chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", code = "";
+  for (var i = 0; i < 6; i++) code += chars[Math.floor(Math.random() * chars.length)];
+  return code;
+}
+function createRoom() {
+  roomCode = makeCode(); invitedIds = {};
+  db.collection("rooms").doc(roomCode).set({
+    hostId: me.id, hostName: me.name, status: "lobby",
+    players: [{ id: me.id, name: me.name }], game: null, createdAt: Date.now()
+  }).then(function () { enterRoom(); heartbeat(); })
+    .catch(function () { toast("Could not create room. Check internet."); roomCode = null; });
+}
+function joinRoom(code) {
+  code = (code || "").trim().toUpperCase();
+  if (!code) { toast("Enter the invite code"); return; }
+  var ref = db.collection("rooms").doc(code);
+  db.runTransaction(function (tx) {
+    return tx.get(ref).then(function (doc) {
+      if (!doc.exists) throw new Error("Room not found. Check the code.");
+      var r = doc.data();
+      if (r.status !== "lobby") throw new Error("Game already started in this room.");
+      var players = r.players || [];
+      if (players.some(function (p) { return p.id === me.id; })) return;
+      if (players.length >= 8) throw new Error("Room is full (8 players).");
+      players.push({ id: me.id, name: me.name });
+      tx.update(ref, { players: players });
+    });
+  }).then(function () { roomCode = code; enterRoom(); heartbeat(); })
+    .catch(function (e) { toast(e.message || "Could not join room."); });
+}
+function enterRoom() {
+  if (roomUnsub) roomUnsub();
+  roomUnsub = db.collection("rooms").doc(roomCode).onSnapshot(function (doc) {
+    if (!doc.exists) { toast("Room closed"); leaveRoom(false); return; }
+    room = doc.data();
+    renderRoom();
+  });
+}
+function leaveRoom(removeMe) {
+  var code = roomCode;
+  if (roomUnsub) { roomUnsub(); roomUnsub = null; }
+  roomCode = null; room = null; invitedIds = {};
+  if (removeMe && code) {
+    var ref = db.collection("rooms").doc(code);
+    db.runTransaction(function (tx) {
+      return tx.get(ref).then(function (doc) {
+        if (!doc.exists) return;
+        var r = doc.data();
+        var players = (r.players || []).filter(function (p) { return p.id !== me.id; });
+        if (!players.length) { tx.delete(ref); return; }
+        var upd = { players: players };
+        if (r.hostId === me.id) { upd.hostId = players[0].id; upd.hostName = players[0].name; }
+        tx.update(ref, upd);
+      });
+    }).catch(function () {});
+  }
+  heartbeat(); show("home");
+}
+function isHost() { return room && room.hostId === me.id; }
+
+function renderRoom() {
+  if (!room) return;
+  if (room.status === "lobby") {
+    show("lobby");
+    $("lobby-code").textContent = roomCode;
+    $("lobby-count").textContent = room.players.length;
+    $("lobby-players").innerHTML = room.players.map(function (p) {
+      return '<div class="player-line"><span class="dot"></span>' + esc(p.name) +
+        (p.id === room.hostId ? '<span class="badge">host</span>' : "") +
+        (p.id === me.id ? '<span class="badge">you</span>' : "") + "</div>";
+    }).join("");
+    $("start-game").classList.toggle("hidden", !isHost());
+    $("start-game").disabled = room.players.length < 3;
+    $("start-game").textContent = room.players.length < 3
+      ? "Start Game (need " + (3 - room.players.length) + " more)" : "Start Game";
+    $("lobby-wait").classList.toggle("hidden", isHost());
+    renderInviteList();
+  } else if (room.status === "playing" && room.game) {
+    show("game"); renderGame(room.game);
+  } else if (room.status === "finished" && room.game) {
+    show("result"); renderResult(room.game);
+  }
+}
+
+function startGame() {
+  if (!isHost() || room.players.length < 3) return;
+  var game = E.startGame(room.players);
+  db.collection("rooms").doc(roomCode).update({ status: "playing", game: game })
+    .catch(function () { toast("Could not start. Check internet."); });
+}
+function playAgain() {
+  if (!isHost()) return;
+  var game = E.startGame(room.players);
+  db.collection("rooms").doc(roomCode).update({ status: "playing", game: game })
+    .catch(function () { toast("Could not restart. Check internet."); });
+}
+
+/* ---------- game rendering ---------- */
+function renderGame(game) {
+  var myIdx = game.players.findIndex(function (p) { return p.id === me.id; });
+  $("opponents").innerHTML = game.players.map(function (p, i) {
+    if (p.id === me.id) return "";
+    var cls = "opp" + (game.turn === i && game.status === "playing" ? " turn" : "") + (p.out ? " out" : "");
+    var label = p.out ? "✅ Safe" : p.hand.length + " cards";
+    return '<div class="' + cls + '"><div class="nm">' + esc(p.name) + '</div><div class="ct">' + label + "</div></div>";
+  }).join("");
+
+  $("event").textContent = game.event || "";
+  var led = game.trick.length ? E.suitOf(game.trick[0].card) : null;
+  $("trick").innerHTML = game.trick.length ? game.trick.map(function (t) {
+    var p = game.players.find(function (x) { return x.id === t.pid; });
+    var thulla = E.suitOf(t.card) !== led ? "thulla" : "";
+    return '<div class="slot">' + cardHtml(t.card, thulla) + esc(p ? p.name : "") + "</div>";
+  }).join("") : '<div class="empty">Table is empty — leader plays first</div>';
+
+  var myTurn = game.status === "playing" && game.turn === myIdx;
+  var turnPlayer = game.players[game.turn];
+  $("turn-banner").textContent = myTurn ? "⭐ Your turn — tap a card"
+    : (turnPlayer ? turnPlayer.name + "'s turn…" : "");
+
+  var meP = game.players[myIdx];
+  var legal = myTurn ? E.legalCards(game, me.id) : [];
+  $("hand-count").textContent = meP ? meP.hand.length + " cards" : "";
+  $("hand").innerHTML = meP ? meP.hand.map(function (card) {
+    var cls = myTurn ? (legal.indexOf(card) !== -1 ? "legal" : "illegal") : "";
+    return '<div data-card="' + card + '">' + cardHtml(card, cls) + "</div>";
+  }).join("") : "";
+  $("hand").querySelectorAll("[data-card]").forEach(function (el) {
+    el.onclick = function () { playMyCard(el.getAttribute("data-card")); };
+  });
+  if (meP && meP.out) $("turn-banner").textContent = "✅ You are safe! Watching the game…";
+}
+
+function playMyCard(card) {
+  if (!room || !room.game) return;
+  var game = JSON.parse(JSON.stringify(room.game));
+  try { E.playCard(game, me.id, card); }
+  catch (e) { toast("You must follow the suit if you have it"); return; }
+  var status = game.status === "finished" ? "finished" : "playing";
+  // Optimistic local render, then sync. Transaction guards against stale state.
+  room.game = game; room.status = status; renderRoom();
+  var ref = db.collection("rooms").doc(roomCode);
+  var expectedVersion = game.version - 1;
+  db.runTransaction(function (tx) {
+    return tx.get(ref).then(function (doc) {
+      if (!doc.exists) return;
+      var r = doc.data();
+      if (!r.game || r.game.version !== expectedVersion) return; // someone moved first
+      tx.update(ref, { game: game, status: status });
+    });
+  }).catch(function () { toast("Move not saved — check internet"); });
+}
+
+function renderResult(game) {
+  var rows = game.finishOrder.map(function (pid, i) {
+    var p = game.players.find(function (x) { return x.id === pid; });
+    var medal = ["🥇", "🥈", "🥉"][i] || "✅";
+    return '<div class="result-line"><span>' + medal + " " + esc(p ? p.name : "") +
+      '</span><span>Safe</span></div>';
+  });
+  var b = game.players.find(function (p) { return p.id === game.bhabhi; });
+  rows.push('<div class="result-line"><span>😄 ' + esc(b ? b.name : "") +
+    '</span><span style="color:#ffd54d;font-weight:800">BHABHI</span></div>');
+  $("result-list").innerHTML = rows.join("");
+  $("play-again").classList.toggle("hidden", !isHost());
+  $("result-wait").classList.toggle("hidden", isHost());
+}
+
+/* ---------- wiring ---------- */
+$("name-save").onclick = function () {
+  var name = $("name-input").value.trim();
+  if (!name) { toast("Write your name first"); return; }
+  me.name = name; localStorage.setItem("thulla-name", name);
+  heartbeat(); show("home");
+};
+$("change-name").onclick = function () { $("name-input").value = me.name; show("name"); };
+$("create-room").onclick = createRoom;
+$("join-room").onclick = function () { joinRoom($("join-code").value); };
+$("start-game").onclick = startGame;
+$("play-again").onclick = playAgain;
+$("leave-lobby").onclick = function () { leaveRoom(true); };
+$("leave-game").onclick = function () { leaveRoom(true); };
+$("result-home").onclick = function () { leaveRoom(true); };
+$("copy-code").onclick = function () {
+  if (navigator.clipboard) navigator.clipboard.writeText(roomCode);
+  toast("Code copied: " + roomCode);
+};
+$("share-code").onclick = function () {
+  var text = "Join my Thulla game! Open " + location.href.split("?")[0] +
+    " and enter room code: " + roomCode;
+  if (navigator.share) navigator.share({ title: "Thulla Game", text: text }).catch(function () {});
+  else if (navigator.clipboard) { navigator.clipboard.writeText(text); toast("Invite copied — paste it to friends"); }
+};
+$("invite-accept").onclick = function () {
+  $("invite-pop").classList.add("hidden");
+  if (currentInvite) {
+    db.collection("invites").doc(currentInvite.id).update({ status: "accepted" }).catch(function () {});
+    joinRoom(currentInvite.roomCode); currentInvite = null;
+  }
+};
+$("invite-decline").onclick = function () {
+  $("invite-pop").classList.add("hidden");
+  if (currentInvite) {
+    db.collection("invites").doc(currentInvite.id).update({ status: "declined" }).catch(function () {});
+    currentInvite = null;
+  }
+};
+
+/* ---------- boot ---------- */
+if (me.name) { show("home"); heartbeat(); }
+else show("name");
+listenLobbyData();
+var urlCode = new URLSearchParams(location.search).get("room");
+if (urlCode && me.name) joinRoom(urlCode);
+</script>
+</body>
+</html>
