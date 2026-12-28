@@ -22,6 +22,10 @@ An Android APK is also in this repo: `Thulla-Game.apk`.
 - **Open rooms list** — join any waiting room with one tap
 - **Room invite code** — share a 6-letter code, only your friends join
 - **In-app invites** — invite online friends, they get a popup to accept
+- **Join requests** — online friends can request to join your room; the host
+  accepts or declines, and accepted players enter automatically
+- **Sounds** — card shuffle, card throw and swipe sounds for everyone, and a
+  funny voice when someone gets a thulla
 - **2 to 8 players** — cards dealt automatically; in 2-player mode a random
   26 cards are picked from the 52 and dealt 13 each, nobody knows which
   cards stayed out

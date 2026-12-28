@@ -102,21 +102,24 @@
   
   <!-- ID SETUP -->
   <div id="screen-setup" class="hidden">
-    <div class="card-box" style="text-align:center">
-      <h2>👤 Apni ID banao</h2>
-      <div id="setup-avatar"></div>
-      <input type="file" id="setup-photo" accept="image/*" style="margin-top:10px">
-      <input type="text" id="setup-name" placeholder="Apna naam (e.g. Kashif Ali)" maxlength="20">
-      <input type="text" id="setup-username" placeholder="Username / ID (e.g. kashif99)" maxlength="16" autocapitalize="none">
-      <input type="password" id="setup-pin" placeholder="4-digit PIN (ID wapas lane ke liye)" maxlength="4" inputmode="numeric">
-      <button id="setup-create">Create My ID</button>
-      <button id="setup-login-toggle" class="secondary">Pehle se ID hai? Login karo</button>
-    </div>
-    <div class="card-box hidden" id="login-box">
-      <h2>ID Login</h2>
-      <input type="text" id="login-username" placeholder="Username / ID" maxlength="16" autocapitalize="none">
-      <input type="password" id="login-pin" placeholder="4-digit PIN" maxlength="4" inputmode="numeric">
-      <button id="login-btn">Login</button>
+    <div class="card-box">
+      <h2 style="text-align:center">👤 Thulla Game ID</h2>
+      <div class="row">
+        <button id="tab-register" class="small" style="flex:1">Register</button>
+        <button id="tab-signin" class="secondary small" style="flex:1">Sign In</button>
+      </div>
+      <div id="register-box" style="margin-top:14px">
+        <input type="text" id="setup-name" placeholder="Apna naam (e.g. Kashif Ali)" maxlength="20">
+        <input type="text" id="setup-username" placeholder="Username (e.g. kashif99)" maxlength="16" autocapitalize="none">
+        <input type="password" id="setup-pin" placeholder="Password (kam se kam 4 harf/number)">
+        <button id="setup-create">Register</button>
+        <div class="empty">Ek dafa register kar lo, phir is device par dobara sign in nahi maangega. Profile picture baad mein settings se laga sakte ho.</div>
+      </div>
+      <div id="login-box" class="hidden" style="margin-top:14px">
+        <input type="text" id="login-username" placeholder="Username" maxlength="16" autocapitalize="none">
+        <input type="password" id="login-pin" placeholder="Password">
+        <button id="login-btn">Sign In</button>
+      </div>
     </div>
   </div>
 
@@ -128,7 +131,7 @@
       <input type="file" id="settings-photo" accept="image/*" style="margin-top:10px">
       <input type="text" id="settings-name" placeholder="Apna naam" maxlength="20">
       <input type="text" id="settings-username" placeholder="Username / ID" maxlength="16" autocapitalize="none">
-      <input type="password" id="settings-pin" placeholder="Naya PIN (khaali chhodo agar wohi rakhna hai)" maxlength="4" inputmode="numeric">
+      <input type="password" id="settings-pin" placeholder="Naya password (khaali chhodo agar wohi rakhna hai)">
       <button id="settings-save">Save Settings</button>
       <button id="settings-back" class="secondary">Back</button>
     </div>
@@ -167,6 +170,10 @@
     <div class="card-box">
       <h2>Players in room (<span id="lobby-count">0</span>/8)</h2>
       <div id="lobby-players"></div>
+    </div>
+    <div class="card-box hidden" id="requests-box">
+      <h2>📩 Join requests</h2>
+      <div id="requests-list"></div>
     </div>
     <div class="card-box" id="invite-box">
       <h2>Invite online friends</h2>
@@ -293,7 +300,7 @@ if (!me.id) {
 }
 var roomCode = null, room = null, roomUnsub = null;
 var onlinePlayers = [], allPlayers = [], openRooms = [], currentInvite = null;
-var invitedIds = {};
+var invitedIds = {}; var requestedRooms = {}; var joinRequests = [];
 
 function $(id) { return document.getElementById(id); }
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
@@ -333,13 +340,33 @@ function listenLobbyData() {
     openRooms = [];
     snap.forEach(function (d) {
       var r = d.data();
-      if (r.status === "lobby" && (r.players || []).length < 8 &&
-          Date.now() - (r.createdAt || 0) < 2 * 60 * 60 * 1000) {
-        openRooms.push({ code: d.id, hostName: r.hostName, count: (r.players || []).length });
+      if (cleanupStaleRoom(d.id, r)) return;
+      if (r.status === "lobby" && (r.players || []).length < 8) {
+        openRooms.push({ code: d.id, hostName: r.hostName, hostId: r.hostId, count: (r.players || []).length });
       }
     });
     renderRooms();
   }, function () { pollLobbyData(); });
+  db.collection("joinRequests").where("toHostId", "==", me.id).onSnapshot(function (snap) {
+    joinRequests = [];
+    snap.forEach(function (d) {
+      var r = d.data(); r.id = d.id;
+      if (Date.now() - (r.createdAt || 0) < 30 * 60 * 1000) joinRequests.push(r);
+    });
+    renderJoinRequests();
+  }, function () {});
+  db.collection("joinRequests").where("fromId", "==", me.id).onSnapshot(function (snap) {
+    snap.forEach(function (d) {
+      var r = d.data();
+      if (r.status === "accepted" && !roomCode && Date.now() - r.createdAt < 30 * 60 * 1000) {
+        toast("Host ne accept kar liya! Room join ho raha hai");
+        joinRoom(r.roomCode);
+      } else if (r.status === "declined" && requestedRooms[r.roomCode]) {
+        requestedRooms[r.roomCode] = false; renderRooms();
+        toast("Host ne request decline kar di");
+      }
+    });
+  }, function () {});
   db.collection("invites").where("toId", "==", me.id).onSnapshot(function (snap) {
     snap.forEach(function (d) {
       var inv = d.data();
@@ -357,7 +384,7 @@ function applyPlayers(snap) {
   onlinePlayers = []; allPlayers = [];
   snap.forEach(function (d) {
     var p = d.data();
-    if (!p.name) return;
+    if (!p.name || !p.username) return; // demo/old users hidden
     var online = now - (p.onlineAt || 0) < 45000;
     var entry = { id: d.id, name: p.name, username: p.username || "", photo: p.photo || "", room: p.room || "", online: online, onlineAt: p.onlineAt || 0 };
     if (d.id !== me.id) {
@@ -388,9 +415,9 @@ function pollLobbyData() {
     openRooms = [];
     snap.forEach(function (d) {
       var r = d.data();
-      if (r.status === "lobby" && (r.players || []).length < 8 &&
-          Date.now() - (r.createdAt || 0) < 2 * 60 * 60 * 1000) {
-        openRooms.push({ code: d.id, hostName: r.hostName, count: (r.players || []).length });
+      if (cleanupStaleRoom(d.id, r)) return;
+      if (r.status === "lobby" && (r.players || []).length < 8) {
+        openRooms.push({ code: d.id, hostName: r.hostName, hostId: r.hostId, count: (r.players || []).length });
       }
     });
     renderRooms();
@@ -404,11 +431,13 @@ function pollRoom() {
     if (JSON.stringify(fresh) !== JSON.stringify(room)) { room = fresh; renderRoom(); }
   }).catch(function () {});
 }
-setInterval(function () { pollLobbyData(); pollRoom(); }, 3000);
+setInterval(function () { pollLobbyData(); pollRoom(); }, 2000);
 document.addEventListener("visibilitychange", function () {
   if (!document.hidden) { heartbeat(); pollLobbyData(); pollRoom(); }
 });
 window.addEventListener("focus", function () { heartbeat(); pollLobbyData(); pollRoom(); });
+window.addEventListener("pageshow", function () { heartbeat(); pollLobbyData(); pollRoom(); });
+window.thullaRefresh = function () { heartbeat(); pollLobbyData(); pollRoom(); };
 
 function renderOnline() {
   var el = $("online-list");
@@ -421,16 +450,30 @@ function renderOnline() {
       '</span><span class="badge">' + badge + "</span></div>";
   }).join("");
 }
+function cleanupStaleRoom(code, r) {
+  var last = r.updatedAt || r.createdAt || 0;
+  if (code !== roomCode && Date.now() - last > 30 * 60 * 1000) {
+    db.collection("rooms").doc(code).delete().catch(function () {});
+    return true;
+  }
+  return false;
+}
 function renderRooms() {
   var el = $("rooms-list");
   if (!openRooms.length) { el.innerHTML = '<div class="empty">No open room right now. Create one!</div>'; return; }
   el.innerHTML = openRooms.map(function (r) {
+    var sent = requestedRooms[r.code];
     return '<div class="player-line">🎴 ' + esc(r.hostName) + "'s room" +
       '<span class="badge">' + r.count + '/8 players</span>' +
-      '<button class="small" data-join="' + r.code + '">Join</button></div>';
+      '<button class="small" data-request="' + r.code + '" data-host="' + r.hostId + '"' +
+      (sent ? " disabled" : "") + ">" + (sent ? "Requested ✓" : "Request") + "</button>" +
+      '<button class="small secondary" data-join="' + r.code + '">Join</button></div>';
   }).join("");
   el.querySelectorAll("[data-join]").forEach(function (b) {
     b.onclick = function () { joinRoom(b.getAttribute("data-join")); };
+  });
+  el.querySelectorAll("[data-request]").forEach(function (b) {
+    b.onclick = function () { sendJoinRequest(b.getAttribute("data-request"), b.getAttribute("data-host")); };
   });
 }
 function renderInviteList() {
@@ -458,6 +501,55 @@ function sendInvite(toId) {
     .catch(function () { toast("Invite failed, try again"); });
 }
 
+
+function sendJoinRequest(code, hostId) {
+  if (hostId === me.id) { joinRoom(code); return; }
+  requestedRooms[code] = true; renderRooms();
+  db.collection("joinRequests").add({
+    toHostId: hostId, fromId: me.id, fromName: me.name,
+    fromUsername: me.username, fromPhoto: me.photo || "",
+    roomCode: code, status: "pending", createdAt: Date.now()
+  }).then(function () { toast("Request bhej di — host ke accept ka wait karo"); })
+    .catch(function () { toast("Request nahi gayi, dobara try karo"); requestedRooms[code] = false; renderRooms(); });
+}
+function renderJoinRequests() {
+  var box = $("requests-box"), el = $("requests-list");
+  if (!box || !room || !isHost()) { if (box) box.classList.add("hidden"); return; }
+  var mine = joinRequests.filter(function (r) { return r.roomCode === roomCode && r.status === "pending"; });
+  box.classList.toggle("hidden", !mine.length);
+  el.innerHTML = mine.map(function (r) {
+    return '<div class="player-line">' + avatarHtml(r.fromName, r.fromPhoto) +
+      "<span>" + esc(r.fromName) + (r.fromUsername ? '<br><span class="uname">@' + esc(r.fromUsername) + "</span>" : "") + "</span>" +
+      '<button class="small" style="margin-left:auto" data-accept="' + r.id + '">Accept</button>' +
+      '<button class="small secondary" data-decline="' + r.id + '">Decline</button></div>';
+  }).join("");
+  el.querySelectorAll("[data-accept]").forEach(function (b) {
+    b.onclick = function () { answerJoinRequest(b.getAttribute("data-accept"), true); };
+  });
+  el.querySelectorAll("[data-decline]").forEach(function (b) {
+    b.onclick = function () { answerJoinRequest(b.getAttribute("data-decline"), false); };
+  });
+}
+function answerJoinRequest(reqId, accept) {
+  var req = joinRequests.find(function (r) { return r.id === reqId; });
+  if (!req) return;
+  db.collection("joinRequests").doc(reqId).update({ status: accept ? "accepted" : "declined" })
+    .catch(function () {});
+  if (!accept) { toast("Request decline kar di"); return; }
+  var ref = db.collection("rooms").doc(roomCode);
+  db.runTransaction(function (tx) {
+    return tx.get(ref).then(function (doc) {
+      if (!doc.exists) return;
+      var r = doc.data(); var players = r.players || [];
+      if (players.some(function (p) { return p.id === req.fromId; })) return;
+      if (players.length >= 8) throw new Error("Room full hai");
+      players.push({ id: req.fromId, name: req.fromName, username: req.fromUsername || "", photo: req.fromPhoto || "" });
+      tx.update(ref, { players: players, updatedAt: Date.now() });
+    });
+  }).then(function () { toast(req.fromName + " room mein aa gaya"); pollRoom(); })
+    .catch(function (e) { toast(e.message || "Accept nahi hua"); });
+}
+
 /* ---------- rooms ---------- */
 function makeCode() {
   var chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", code = "";
@@ -468,7 +560,7 @@ function createRoom() {
   roomCode = makeCode(); invitedIds = {};
   db.collection("rooms").doc(roomCode).set({
     hostId: me.id, hostName: me.name, status: "lobby",
-    players: [{ id: me.id, name: me.name, username: me.username, photo: me.photo || "" }], game: null, createdAt: Date.now()
+    players: [{ id: me.id, name: me.name, username: me.username, photo: me.photo || "" }], game: null, createdAt: Date.now(), updatedAt: Date.now()
   }).then(function () { enterRoom(); heartbeat(); })
     .catch(function () { toast("Could not create room. Check internet."); roomCode = null; });
 }
@@ -485,7 +577,7 @@ function joinRoom(code) {
       if (players.some(function (p) { return p.id === me.id; })) return;
       if (players.length >= 8) throw new Error("Room is full (8 players).");
       players.push({ id: me.id, name: me.name, username: me.username, photo: me.photo || "" });
-      tx.update(ref, { players: players });
+      tx.update(ref, { players: players, updatedAt: Date.now() });
     });
   }).then(function () { roomCode = code; enterRoom(); heartbeat(); })
     .catch(function (e) { toast(e.message || "Could not join room."); });
@@ -552,10 +644,13 @@ function renderRoom() {
     $("start-game").textContent = room.players.length < 2
       ? "Start Game (need 1 more)" : "Start Game (" + room.players.length + " players)";
     $("lobby-wait").classList.toggle("hidden", isHost());
-    renderInviteList();
+    renderInviteList(); renderJoinRequests();
   } else if (room.status === "playing" && room.game) {
+    if (!prevGameSnap) soundShuffle();
+    gameSounds(room.game);
     show("game"); renderGame(room.game);
   } else if (room.status === "finished" && room.game) {
+    gameSounds(room.game);
     show("result"); renderResult(room.game);
   }
 }
@@ -567,20 +662,92 @@ function startGame() {
     room = doc.data();
     if (room.players.length < 2) { renderRoom(); toast("Wait — only " + room.players.length + " player in room"); return; }
     var game = E.startGame(room.players);
-    return db.collection("rooms").doc(roomCode).update({ status: "playing", game: game });
+    return db.collection("rooms").doc(roomCode).update({ status: "playing", game: game, updatedAt: Date.now() });
   }).catch(function () { toast("Could not start. Check internet."); });
 }
 function startGameOld() {
   if (!isHost() || room.players.length < 3) return;
   var game = E.startGame(room.players);
-  db.collection("rooms").doc(roomCode).update({ status: "playing", game: game })
+  db.collection("rooms").doc(roomCode).update({ status: "playing", game: game, updatedAt: Date.now() })
     .catch(function () { toast("Could not start. Check internet."); });
 }
 function playAgain() {
   if (!isHost()) return;
   var game = E.startGame(room.players);
-  db.collection("rooms").doc(roomCode).update({ status: "playing", game: game })
+  db.collection("rooms").doc(roomCode).update({ status: "playing", game: game, updatedAt: Date.now() })
     .catch(function () { toast("Could not restart. Check internet."); });
+}
+
+
+/* ---------- sounds (synthesized, no files needed) ---------- */
+var audioCtx = null;
+function ensureAudio() {
+  if (!audioCtx) {
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}
+  }
+  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+  return audioCtx;
+}
+document.addEventListener("touchstart", ensureAudio, { passive: true });
+document.addEventListener("click", ensureAudio);
+function noiseBurst(dur, freqFrom, freqTo, gainVal, delay) {
+  var ctx = ensureAudio(); if (!ctx) return;
+  var t = ctx.currentTime + (delay || 0);
+  var buffer = ctx.createBuffer(1, ctx.sampleRate * dur, ctx.sampleRate);
+  var data = buffer.getChannelData(0);
+  for (var i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / data.length);
+  var src = ctx.createBufferSource(); src.buffer = buffer;
+  var filter = ctx.createBiquadFilter(); filter.type = "bandpass"; filter.Q.value = 1.2;
+  filter.frequency.setValueAtTime(freqFrom, t);
+  filter.frequency.exponentialRampToValueAtTime(freqTo, t + dur);
+  var gain = ctx.createGain();
+  gain.gain.setValueAtTime(gainVal, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  src.connect(filter); filter.connect(gain); gain.connect(ctx.destination);
+  src.start(t);
+}
+function tone(freqFrom, freqTo, dur, type, gainVal, delay) {
+  var ctx = ensureAudio(); if (!ctx) return;
+  var t = ctx.currentTime + (delay || 0);
+  var osc = ctx.createOscillator(); osc.type = type || "sine";
+  osc.frequency.setValueAtTime(freqFrom, t);
+  osc.frequency.exponentialRampToValueAtTime(Math.max(freqTo, 1), t + dur);
+  var gain = ctx.createGain();
+  gain.gain.setValueAtTime(gainVal, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  osc.connect(gain); gain.connect(ctx.destination);
+  osc.start(t); osc.stop(t + dur + 0.05);
+}
+function soundCardThrow() { noiseBurst(0.16, 2600, 700, 0.5, 0); tone(220, 140, 0.08, "triangle", 0.12, 0.02); }
+function soundSwipe() { noiseBurst(0.12, 900, 3200, 0.25, 0); }
+function soundShuffle() {
+  for (var i = 0; i < 7; i++) noiseBurst(0.14, 1800 + Math.random() * 1200, 600, 0.4, i * 0.13);
+}
+function soundThulla() {
+  // funny wah-wah + voice
+  tone(520, 520, 0.16, "sawtooth", 0.10, 0);
+  tone(494, 494, 0.16, "sawtooth", 0.10, 0.18);
+  tone(466, 466, 0.16, "sawtooth", 0.10, 0.36);
+  tone(440, 300, 0.45, "sawtooth", 0.12, 0.54);
+  try {
+    var u = new SpeechSynthesisUtterance("Thulla!");
+    u.rate = 0.85; u.pitch = 1.5; u.volume = 1;
+    speechSynthesis.cancel(); speechSynthesis.speak(u);
+  } catch (e) {}
+}
+function soundWin() {
+  [523, 659, 784, 1046].forEach(function (f, i) { tone(f, f, 0.22, "triangle", 0.16, i * 0.14); });
+}
+var prevGameSnap = null;
+function gameSounds(game) {
+  if (!game) { prevGameSnap = null; return; }
+  var snap = { version: game.version, trick: game.trick.length, status: game.status, event: game.event || "" };
+  if (prevGameSnap && snap.version !== prevGameSnap.version) {
+    if (snap.event.indexOf("Thulla!") === 0) soundThulla();
+    else if (snap.status === "finished") soundWin();
+    else soundCardThrow();
+  }
+  prevGameSnap = snap;
 }
 
 /* ---------- game rendering ---------- */
@@ -616,7 +783,7 @@ function renderGame(game) {
     return '<div data-card="' + card + '">' + cardHtml(card, cls) + "</div>";
   }).join("") : "";
   $("hand").querySelectorAll("[data-card]").forEach(function (el) {
-    el.onclick = function () { playMyCard(el.getAttribute("data-card")); };
+    el.onclick = function () { soundSwipe(); playMyCard(el.getAttribute("data-card")); };
   });
   if (meP && meP.out) $("turn-banner").textContent = "✅ You are safe! Watching the game…";
 }
@@ -636,7 +803,7 @@ function playMyCard(card) {
       if (!doc.exists) return;
       var r = doc.data();
       if (!r.game || r.game.version !== expectedVersion) return; // someone moved first
-      tx.update(ref, { game: game, status: status });
+      tx.update(ref, { game: game, status: status, updatedAt: Date.now() });
     });
   }).catch(function () { toast("Move not saved — check internet"); });
 }
@@ -686,21 +853,30 @@ $("setup-create").onclick = function () {
   if (!validUsername(username)) {
     toast("Username 3-16 harf: sirf chhote harf, number ya _"); return;
   }
-  if (!/^[0-9]{4}$/.test(pin)) { toast("PIN 4 number ka rakho"); return; }
+  if (pin.length < 4) { toast("Password kam se kam 4 harf/number ka rakho"); return; }
   me.name = name;
   if (pendingPhoto) me.photo = pendingPhoto;
   claimUsername(username, pin).then(function () {
     me.username = username; pendingPhoto = ""; finishSetup();
   }).catch(function (e) { toast(e.message || "ID nahi bani, internet check karo"); });
 };
-$("setup-login-toggle").onclick = function () {
-  $("login-box").classList.toggle("hidden");
+$("tab-register").onclick = function () {
+  $("register-box").classList.remove("hidden");
+  $("login-box").classList.add("hidden");
+  $("tab-register").classList.remove("secondary");
+  $("tab-signin").classList.add("secondary");
+};
+$("tab-signin").onclick = function () {
+  $("login-box").classList.remove("hidden");
+  $("register-box").classList.add("hidden");
+  $("tab-signin").classList.remove("secondary");
+  $("tab-register").classList.add("secondary");
 };
 $("login-btn").onclick = function () {
   var username = $("login-username").value.trim().toLowerCase();
   var pin = $("login-pin").value.trim();
-  if (!validUsername(username) || !/^[0-9]{4}$/.test(pin)) {
-    toast("Username aur 4-digit PIN theek likho"); return;
+  if (!validUsername(username) || pin.length < 4) {
+    toast("Username aur password theek likho"); return;
   }
   pinHash(pin).then(function (hash) {
     return db.collection("usernames").doc(username).get({ source: "server" })
@@ -733,7 +909,7 @@ $("settings-save").onclick = function () {
   if (!validUsername(username)) {
     toast("Username 3-16 harf: sirf chhote harf, number ya _"); return;
   }
-  if (pin && !/^[0-9]{4}$/.test(pin)) { toast("PIN 4 number ka rakho"); return; }
+  if (pin && pin.length < 4) { toast("Password kam se kam 4 harf/number ka rakho"); return; }
   var oldUsername = me.username;
   var apply = function () {
     me.name = name; me.username = username;
@@ -742,18 +918,17 @@ $("settings-save").onclick = function () {
     show("home"); toast("Settings save ho gayin");
   };
   if (username !== oldUsername || pin) {
-    claimUsername(username, pin || "0000").then(function () {
+    claimUsername(username, pin || "thulla1234").then(function () {
       if (username !== oldUsername && oldUsername) {
         db.collection("usernames").doc(oldUsername).delete().catch(function () {});
       }
       if (!pin && username !== oldUsername) {
-        toast("Username change ho gaya — PIN wohi purana nahi raha, naya PIN 0000 hai, settings se badal lo");
+        toast("Username change ho gaya — password reset ho gaya hai, settings se naya password set kar lo");
       }
       apply();
     }).catch(function (e) { toast(e.message || "Save nahi hua"); });
   } else apply();
 };
-wirePhotoInput("setup-photo", "setup-avatar");
 wirePhotoInput("settings-photo", "settings-avatar");
 $("create-room").onclick = createRoom;
 $("join-room").onclick = function () { joinRoom($("join-code").value); };
@@ -792,7 +967,6 @@ $("invite-decline").onclick = function () {
 if (me.username && me.name) { show("home"); heartbeat(); renderMyProfile(); }
 else {
   $("setup-name").value = me.name || "";
-  $("setup-avatar").innerHTML = avatarHtml(me.name, me.photo, true);
   show("setup");
 }
 listenLobbyData();
