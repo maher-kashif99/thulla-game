@@ -95,7 +95,7 @@
   <!-- HOME -->
   <div id="screen-home" class="hidden">
     <div class="card-box">
-      <h2>🟢 Friends online</h2>
+      <h2>👥 Friends</h2>
       <div id="online-list"><div class="empty">Loading…</div></div>
     </div>
     <div class="card-box">
@@ -131,6 +131,7 @@
     </div>
     <button id="start-game">Start Game</button>
     <div class="empty" id="lobby-wait">Waiting for the host to start… (minimum 3 players)</div>
+    <button id="refresh-lobby" class="secondary">🔄 Refresh</button>
     <button id="leave-lobby" class="secondary">Leave room</button>
   </div>
 
@@ -199,7 +200,7 @@ if (!me.id) {
   localStorage.setItem("thulla-id", me.id);
 }
 var roomCode = null, room = null, roomUnsub = null;
-var onlinePlayers = [], openRooms = [], currentInvite = null;
+var onlinePlayers = [], allPlayers = [], openRooms = [], currentInvite = null;
 var invitedIds = {};
 
 function $(id) { return document.getElementById(id); }
@@ -227,23 +228,14 @@ function heartbeat() {
     name: me.name, onlineAt: Date.now(), room: roomCode || ""
   }, { merge: true }).catch(function () {});
 }
-setInterval(heartbeat, 20000);
+setInterval(heartbeat, 10000);
 window.addEventListener("beforeunload", function () {
   if (me.name) db.collection("players").doc(me.id).set({ onlineAt: 0 }, { merge: true });
 });
 
 function listenLobbyData() {
-  db.collection("players").onSnapshot(function (snap) {
-    var now = Date.now();
-    onlinePlayers = [];
-    snap.forEach(function (d) {
-      var p = d.data();
-      if (d.id !== me.id && p.name && now - (p.onlineAt || 0) < 60000) {
-        onlinePlayers.push({ id: d.id, name: p.name, room: p.room || "" });
-      }
-    });
-    renderOnline(); renderInviteList();
-  });
+  db.collection("players").onSnapshot(function (snap) { applyPlayers(snap); },
+    function () { pollLobbyData(); });
   db.collection("rooms").onSnapshot(function (snap) {
     openRooms = [];
     snap.forEach(function (d) {
@@ -254,7 +246,7 @@ function listenLobbyData() {
       }
     });
     renderRooms();
-  });
+  }, function () { pollLobbyData(); });
   db.collection("invites").where("toId", "==", me.id).onSnapshot(function (snap) {
     snap.forEach(function (d) {
       var inv = d.data();
@@ -267,12 +259,71 @@ function listenLobbyData() {
   });
 }
 
+function applyPlayers(snap) {
+  var now = Date.now();
+  onlinePlayers = []; allPlayers = [];
+  snap.forEach(function (d) {
+    var p = d.data();
+    if (!p.name) return;
+    var online = now - (p.onlineAt || 0) < 45000;
+    var entry = { id: d.id, name: p.name, room: p.room || "", online: online, onlineAt: p.onlineAt || 0 };
+    if (d.id !== me.id) {
+      allPlayers.push(entry);
+      if (online) onlinePlayers.push(entry);
+    }
+  });
+  allPlayers.sort(function (a, b) {
+    if (a.online !== b.online) return a.online ? -1 : 1;
+    return b.onlineAt - a.onlineAt;
+  });
+  renderOnline(); renderInviteList();
+}
+function lastSeenText(ts) {
+  if (!ts) return "offline";
+  var mins = Math.floor((Date.now() - ts) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return mins + " min ago";
+  var hrs = Math.floor(mins / 60);
+  if (hrs < 24) return hrs + " hr ago";
+  return Math.floor(hrs / 24) + " day ago";
+}
+/* Polling fallback: guarantees fresh data even if the live listener stalls
+   (some phone WebViews drop the realtime connection). */
+function pollLobbyData() {
+  db.collection("players").get({ source: "server" }).then(applyPlayers).catch(function () {});
+  db.collection("rooms").get({ source: "server" }).then(function (snap) {
+    openRooms = [];
+    snap.forEach(function (d) {
+      var r = d.data();
+      if (r.status === "lobby" && (r.players || []).length < 8 &&
+          Date.now() - (r.createdAt || 0) < 2 * 60 * 60 * 1000) {
+        openRooms.push({ code: d.id, hostName: r.hostName, count: (r.players || []).length });
+      }
+    });
+    renderRooms();
+  }).catch(function () {});
+}
+function pollRoom() {
+  if (!roomCode) return;
+  db.collection("rooms").doc(roomCode).get({ source: "server" }).then(function (doc) {
+    if (!doc.exists) return;
+    var fresh = doc.data();
+    if (JSON.stringify(fresh) !== JSON.stringify(room)) { room = fresh; renderRoom(); }
+  }).catch(function () {});
+}
+setInterval(function () { pollLobbyData(); pollRoom(); }, 3000);
+document.addEventListener("visibilitychange", function () {
+  if (!document.hidden) { heartbeat(); pollLobbyData(); pollRoom(); }
+});
+window.addEventListener("focus", function () { heartbeat(); pollLobbyData(); pollRoom(); });
+
 function renderOnline() {
   var el = $("online-list");
-  if (!onlinePlayers.length) { el.innerHTML = '<div class="empty">No friend online right now</div>'; return; }
-  el.innerHTML = onlinePlayers.map(function (p) {
-    return '<div class="player-line"><span class="dot"></span>' + esc(p.name) +
-      (p.room ? '<span class="badge">in a room</span>' : '<span class="badge">online</span>') + "</div>";
+  if (!allPlayers.length) { el.innerHTML = '<div class="empty">No friend has joined yet. Share the app!</div>'; return; }
+  el.innerHTML = allPlayers.map(function (p) {
+    var badge = p.online ? (p.room ? "in a room" : "online") : lastSeenText(p.onlineAt);
+    return '<div class="player-line"><span class="dot' + (p.online ? "" : " off") + '"></span>' +
+      esc(p.name) + '<span class="badge">' + badge + "</span></div>";
   }).join("");
 }
 function renderRooms() {
@@ -350,7 +401,7 @@ function enterRoom() {
     if (!doc.exists) { toast("Room closed"); leaveRoom(false); return; }
     room = doc.data();
     renderRoom();
-  });
+  }, function () { pollRoom(); });
 }
 function leaveRoom(removeMe) {
   var code = roomCode;
@@ -399,6 +450,16 @@ function renderRoom() {
 }
 
 function startGame() {
+  if (!isHost()) return;
+  db.collection("rooms").doc(roomCode).get({ source: "server" }).then(function (doc) {
+    if (!doc.exists) return;
+    room = doc.data();
+    if (room.players.length < 3) { renderRoom(); toast("Wait — only " + room.players.length + " players in room"); return; }
+    var game = E.startGame(room.players);
+    return db.collection("rooms").doc(roomCode).update({ status: "playing", game: game });
+  }).catch(function () { toast("Could not start. Check internet."); });
+}
+function startGameOld() {
   if (!isHost() || room.players.length < 3) return;
   var game = E.startGame(room.players);
   db.collection("rooms").doc(roomCode).update({ status: "playing", game: game })
@@ -486,6 +547,10 @@ function renderResult(game) {
 $("name-save").onclick = function () {
   var name = $("name-input").value.trim();
   if (!name) { toast("Write your name first"); return; }
+  if (/^[A-Za-z0-9]{6}$/.test(name) && /[0-9]/.test(name) && /[A-Za-z]/.test(name)) {
+    toast("Ye room code lag raha hai — apna naam likho, code baad mein dalna hai");
+    return;
+  }
   me.name = name; localStorage.setItem("thulla-name", name);
   heartbeat(); show("home");
 };
@@ -495,6 +560,7 @@ $("join-room").onclick = function () { joinRoom($("join-code").value); };
 $("start-game").onclick = startGame;
 $("play-again").onclick = playAgain;
 $("leave-lobby").onclick = function () { leaveRoom(true); };
+$("refresh-lobby").onclick = function () { heartbeat(); pollLobbyData(); pollRoom(); toast("Refreshed"); };
 $("leave-game").onclick = function () { leaveRoom(true); };
 $("result-home").onclick = function () { leaveRoom(true); };
 $("copy-code").onclick = function () {
