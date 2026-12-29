@@ -356,6 +356,7 @@ var onlinePlayers = [], allPlayers = [], openRooms = [], currentInvite = null;
 var invitedIds = {}; var requestedRooms = {}; var joinRequests = [];
 var botMode = false, botCount = 3, botTimer = null;
 var liveGames = [], spectating = false;
+var busy = {};
 
 function $(id) { return document.getElementById(id); }
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
@@ -384,7 +385,7 @@ function heartbeat() {
     voice: (voiceOn && roomCode && !botMode) ? roomCode : ""
   }, { merge: true }).catch(function () {});
 }
-setInterval(heartbeat, 20000);
+setInterval(heartbeat, 10000);
 window.addEventListener("beforeunload", function () {
   if (me.name) db.collection("players").doc(me.id).set({ onlineAt: 0 }, { merge: true });
 });
@@ -718,6 +719,8 @@ function makeCode() {
   return code;
 }
 function createRoom() {
+  if (busy.create) return; busy.create = true;
+  $("create-room").disabled = true;
   invitedIds = {};
   var attempt = function () {
     roomCode = makeCode();
@@ -731,11 +734,14 @@ function createRoom() {
     });
   };
   attempt().then(function () { enterRoom(); heartbeat(); })
-    .catch(function () { toast("Could not create room. Check internet."); roomCode = null; });
+    .catch(function () { toast("Could not create room. Check internet."); roomCode = null; })
+    .finally(function () { busy.create = false; $("create-room").disabled = false; });
 }
 function joinRoom(code) {
+  if (busy.join) return;
   code = (code || "").trim().toUpperCase();
   if (!code) { toast("Enter the invite code"); return; }
+  busy.join = true;
   var ref = db.collection("rooms").doc(code);
   db.runTransaction(function (tx) {
     return tx.get(ref).then(function (doc) {
@@ -749,7 +755,8 @@ function joinRoom(code) {
       tx.update(ref, { players: players, updatedAt: Date.now() });
     });
   }).then(function () { roomCode = code; enterRoom(); heartbeat(); })
-    .catch(function (e) { toast(e.message || "Could not join room."); });
+    .catch(function (e) { toast(e.message || "Could not join room."); })
+    .finally(function () { busy.join = false; });
 }
 function enterRoom() {
   localStorage.setItem("thulla-last-room", roomCode);
@@ -843,7 +850,8 @@ function renderRoom() {
 }
 
 function startGame() {
-  if (!isHost()) return;
+  if (!isHost() || busy.start) return; busy.start = true;
+  $("start-game").disabled = true;
   db.collection("rooms").doc(roomCode).get({ source: "server" }).then(function (doc) {
     if (!doc.exists) return;
     room = doc.data();
@@ -851,13 +859,8 @@ function startGame() {
     prevGameSnap = null;
     var game = E.startGame(room.players);
     return db.collection("rooms").doc(roomCode).update({ status: "playing", game: game, updatedAt: Date.now() });
-  }).catch(function () { toast("Could not start. Check internet."); });
-}
-function startGameOld() {
-  if (!isHost() || room.players.length < 3) return;
-  var game = E.startGame(room.players);
-  db.collection("rooms").doc(roomCode).update({ status: "playing", game: game, updatedAt: Date.now() })
-    .catch(function () { toast("Could not start. Check internet."); });
+  }).catch(function () { toast("Could not start. Check internet."); })
+    .finally(function () { busy.start = false; });
 }
 function playAgain() {
   if (botMode) { startBotGame(); return; }
@@ -1204,7 +1207,7 @@ setInterval(function () {
 function makePeer(pid) {
   if (voicePeers[pid]) return voicePeers[pid];
   var pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-  var entry = { pc: pc, pendingIce: [], remoteSet: false };
+  var entry = { pc: pc, pendingIce: [], remoteSet: false, createdAt: Date.now() };
   voicePeers[pid] = entry;
   if (localStream) localStream.getTracks().forEach(function (t) { pc.addTrack(t, localStream); });
   pc.onicecandidate = function (e) {
@@ -1237,7 +1240,8 @@ function connectToPeer(pid) {
   if (!voiceOn || pid === me.id) return;
   if (voicePeers[pid]) {
     var st = voicePeers[pid].pc.connectionState;
-    if (st === "failed" || st === "closed" || st === "disconnected") {
+    var stuck = st !== "connected" && Date.now() - voicePeers[pid].createdAt > 15000;
+    if (st === "failed" || st === "closed" || st === "disconnected" || stuck) {
       try { voicePeers[pid].pc.close(); } catch (e) {}
       delete voicePeers[pid];
     } else return;
@@ -1253,7 +1257,11 @@ function connectToPeer(pid) {
 }
 function connectVoicePeers() {
   if (!voiceOn || !room) return;
-  (room.players || []).forEach(function (p) { connectToPeer(p.id); });
+  (room.players || []).forEach(function (p) {
+    if (p.id === me.id) return;
+    var found = allPlayers.find(function (x) { return x.id === p.id; });
+    if (found && found.voice === roomCode) connectToPeer(p.id);
+  });
   renderVoice();
 }
 function handleSignal(sig) {
