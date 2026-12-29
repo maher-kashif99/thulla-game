@@ -1,8 +1,8 @@
 // Thulla / Bhabhi game engine — pure logic, shared by web + APK.
 // Rules (Pakistan variant, confirmed 2026-12-28):
-// 3-8 players, 52 cards, A high. Ace of Spades leads first trick, first
-// trick always goes to waste. Follow suit if able; cannot follow = thulla,
-// trick ends, highest of led suit picks up all trick cards and leads.
+// 2-8 players, 52 cards (2 players: 26 cards), A high. Ace of Spades leads first
+// trick, first trick always goes to waste. Follow suit if able; cannot follow =
+// thulla, trick ends, highest of led suit picks up all trick cards and leads.
 // Clean trick goes to waste, highest leads. Empty hand = out (safe), except
 // last card winning a clean trick draws a waste card and leads it.
 // Last player holding cards is the Bhabhi.
@@ -39,12 +39,9 @@
     }
     var deck = shuffledDeck(rng);
     if (players.length === 2) {
-      // 2-player mode: random 26 cards from the 52 (13 each), nobody knows
-      // which cards stayed out. Ace of Spades is always included so the
-      // first-trick rule works.
-      var rest = deck.filter(function (c) { return c !== "S-A"; }).slice(0, 25);
-      deck = shuffledDeck(rng).filter(function (c) { return rest.indexOf(c) !== -1 || c === "S-A"; });
-      // deck now holds exactly the chosen 26 in shuffled order
+      // 26 random cards (13 each), Ace of Spades always included.
+      var chosen = ["S-A"].concat(deck.filter(function (c) { return c !== "S-A"; }).slice(0, 25));
+      deck = shuffledDeck(rng).filter(function (c) { return chosen.indexOf(c) !== -1; });
     }
     var ps = players.map(function (p) {
       return { id: p.id, name: p.name, hand: [], out: false, finish: 0 };
@@ -55,16 +52,17 @@
     return {
       status: "playing",
       players: ps,
-      trick: [],           // [{pid, card}]
-      lastTrick: [],       // completed trick, shown until next lead
-      leader: leader,      // index into players
-      turn: leader,        // index into players
+      trick: [],
+      lastTrick: [],
+      leader: leader,
+      turn: leader,
       trickNo: 1,
       waste: [],
-      finishOrder: [],     // player ids in order they got away
+      finishOrder: [],
       bhabhi: null,
       event: ps[leader].name + " has the Ace of Spades and starts",
-      version: 1
+      // Time-based, so a new game is always "newer" than the previous one.
+      version: Date.now()
     };
   }
 
@@ -101,9 +99,15 @@
       player.out = true;
       player.finish = state.finishOrder.length + 1;
       state.finishOrder.push(player.id);
-      return true;
     }
-    return false;
+  }
+
+  // Mark players out in the order they played, so medals are fair.
+  function markOutInPlayOrder(state, exceptId) {
+    state.trick.forEach(function (t) {
+      if (t.pid === exceptId) return;
+      markOut(state, state.players.find(function (p) { return p.id === t.pid; }));
+    });
   }
 
   function checkEnd(state) {
@@ -111,7 +115,9 @@
     if (active.length === 1) {
       state.status = "finished";
       state.bhabhi = active[0].id;
-      state.event = active[0].name + " is the Bhabhi!";
+      var end = active[0].name + " is the Bhabhi!";
+      // Keep the "Thulla!" prefix so the last thulla still plays its sound.
+      state.event = state.event.indexOf("Thulla!") === 0 ? state.event + " — " + end : end;
       return true;
     }
     return false;
@@ -126,48 +132,34 @@
     }, ledPlays[0]);
     var highestIdx = state.players.findIndex(function (p) { return p.id === highest.pid; });
     var trickCards = state.trick.map(function (t) { return t.card; });
-    var leaderIdx;
+    var leaderIdx = kind === "first" ? state.leader : highestIdx;
+    var leader = state.players[leaderIdx];
 
     if (kind === "thulla") {
-      var picker = state.players[highestIdx];
-      picker.hand = sortHand(picker.hand.concat(trickCards));
-      leaderIdx = highestIdx;
-      state.event = "Thulla! " + picker.name + " picks up " + trickCards.length + " cards";
-      // Everyone else with an empty hand gets away.
-      state.players.forEach(function (p) { if (p.id !== picker.id) markOut(state, p); });
+      leader.hand = sortHand(leader.hand.concat(trickCards));
+      state.event = "Thulla! " + leader.name + " picks up " + trickCards.length + " cards";
+      markOutInPlayOrder(state, leader.id);
     } else {
-      // first / clean: cards go to waste, highest leads.
-      var leaderPlayer = state.players[highestIdx];
-      if (kind === "first") {
-        leaderIdx = state.leader; // Ace of Spades player leads second trick
-        leaderPlayer = state.players[leaderIdx];
-        state.event = "First trick discarded. " + leaderPlayer.name + " leads";
-      } else {
-        leaderIdx = highestIdx;
-        state.event = leaderPlayer.name + " played the highest card and leads";
-      }
+      state.event = kind === "first"
+        ? "First trick discarded. " + leader.name + " leads"
+        : leader.name + " played the highest card and leads";
       // Catch: leader with empty hand must draw a waste card and lead it.
       var drew = null;
-      if (leaderPlayer.hand.length === 0 && activePlayers(state).length > 1) {
+      if (leader.hand.length === 0 && activePlayers(state).length > 1) {
         var pool = state.waste.length ? state.waste : trickCards;
-        var pick = Math.floor((rng || Math.random)() * pool.length);
-        drew = pool.splice(pick, 1)[0];
-        leaderPlayer.hand = [drew];
-        state.event = leaderPlayer.name + " cannot leave yet — draws a card and leads";
+        drew = pool.splice(Math.floor((rng || Math.random)() * pool.length), 1)[0];
+        leader.hand = [drew];
+        state.event = leader.name + " cannot leave yet — draws a card and leads";
       }
       state.waste = state.waste.concat(trickCards.filter(function (c) { return c !== drew; }));
-      state.players.forEach(function (p) { if (p.id !== leaderPlayer.id) markOut(state, p); });
-      if (leaderPlayer.hand.length === 0) markOut(state, leaderPlayer);
+      markOutInPlayOrder(state, leader.id);
     }
 
     state.lastTrick = state.trick.slice();
     state.trick = [];
     state.trickNo += 1;
     if (checkEnd(state)) return state;
-    // Leader may have got away (empty hand, not caught): pass lead onward.
-    if (state.players[leaderIdx].out) {
-      leaderIdx = nextActiveIndex(state, leaderIdx, []);
-    }
+    if (leader.out) leaderIdx = nextActiveIndex(state, leaderIdx, []);
     state.leader = leaderIdx;
     state.turn = leaderIdx;
     return state;
@@ -175,8 +167,7 @@
 
   // Apply a move. Mutates and returns state; throws on illegal move.
   function playCard(state, pid, card, rng) {
-    var legal = legalCards(state, pid);
-    if (legal.indexOf(card) === -1) throw new Error("Illegal move: " + card);
+    if (legalCards(state, pid).indexOf(card) === -1) throw new Error("Illegal move: " + card);
     var idx = state.players.findIndex(function (p) { return p.id === pid; });
     var player = state.players[idx];
     if (state.trick.length === 0) state.lastTrick = [];
@@ -196,7 +187,8 @@
     }
     var playedIds = state.trick.map(function (t) { return t.pid; });
     state.turn = nextActiveIndex(state, idx, playedIds);
-    state.event = player.name + " played " + rankOf(card) + " of " + ({S:"Spades",H:"Hearts",D:"Diamonds",C:"Clubs"})[suitOf(card)];
+    state.event = player.name + " played " + rankOf(card) + " of " +
+      ({ S: "Spades", H: "Hearts", D: "Diamonds", C: "Clubs" })[suitOf(card)];
     return state;
   }
 
