@@ -12,14 +12,14 @@
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    background: radial-gradient(ellipse at center, #11603a 0%, #0b3d24 55%, #062a18 100%);
+    background: radial-gradient(ellipse at 50% 30%, #177a49 0%, #0d4d2c 45%, #052e1a 100%);
     color:#fff; min-height:100vh; }
   .wrap { max-width:640px; margin:0 auto; padding:16px 14px 40px; }
-  h1 { font-size:30px; text-shadow:0 2px 12px rgba(255,213,77,.35); margin:6px 0 2px; text-align:center; color:#ffd54d; letter-spacing:.5px; }
+  h1 { font-size:34px; font-family: Georgia, 'Times New Roman', serif; text-shadow:0 2px 12px rgba(255,213,77,.35); margin:6px 0 2px; text-align:center; color:#ffd54d; letter-spacing:.5px; }
   .sub { text-align:center; opacity:.85; font-size:13px; margin-bottom:14px; }
   .credit { text-align:center; font-size:12px; color:#ffd54d; opacity:.9; margin-top:18px; }
-  .card-box { background:linear-gradient(160deg,rgba(255,255,255,.07),rgba(0,0,0,.32));
-    border:1px solid rgba(255,213,77,.35); border-radius:18px; padding:16px; margin-bottom:14px;
+  .card-box { background:linear-gradient(160deg,rgba(255,255,255,.09),rgba(0,0,0,.38));
+    border:1px solid rgba(255,213,77,.45); border-radius:20px; backdrop-filter:blur(4px); padding:16px; margin-bottom:14px;
     box-shadow:0 8px 24px rgba(0,0,0,.35); }
   .stats-row { display:flex; gap:8px; margin-bottom:12px; }
   .stat { flex:1; text-align:center; background:rgba(0,0,0,.3); border-radius:14px;
@@ -39,7 +39,7 @@
   input[type=text] { width:100%; padding:12px; border-radius:10px; border:1px solid #2e7d52;
     background:#08301c; color:#fff; font-size:16px; margin-bottom:10px; text-transform:none; }
   input.code { text-transform:uppercase; letter-spacing:3px; text-align:center; font-weight:700; }
-  button { width:100%; padding:13px; box-shadow:0 4px 14px rgba(0,0,0,.35); border:none; border-radius:12px; font-size:16px; font-weight:700;
+  button { width:100%; padding:14px; letter-spacing:.3px; box-shadow:0 4px 14px rgba(0,0,0,.35); border:none; border-radius:12px; font-size:16px; font-weight:700;
     background:linear-gradient(180deg,#ffd54d,#f0b429); color:#3a2a00; cursor:pointer; margin-bottom:8px; }
   button:active { transform:scale(.98); }
   button.secondary { background:#14532d; color:#fff; border:1px solid #2e7d52; }
@@ -64,7 +64,7 @@
   .opp.out { opacity:.45; }
   .opp .nm { font-weight:700; font-size:14px; }
   .opp .ct { font-size:12px; opacity:.85; }
-  .table { background:rgba(0,0,0,.25); border:1px dashed rgba(255,213,77,.4); border-radius:18px;
+  .table { background:radial-gradient(ellipse at center, rgba(23,122,73,.55), rgba(0,0,0,.35)); border:2px solid rgba(255,213,77,.55); box-shadow:inset 0 0 40px rgba(0,0,0,.45), 0 10px 30px rgba(0,0,0,.4); border-radius:18px;
     min-height:150px; padding:14px; text-align:center; margin-bottom:12px; }
   .event { font-size:14px; color:#ffe082; min-height:20px; margin-bottom:10px; }
   .trick { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; }
@@ -81,7 +81,28 @@
   .pcard.red { color:#c62828; }
   .pcard.thulla { outline:3px solid #ff5252; }
   .hand-label { font-size:14px; margin:6px 2px; display:flex; justify-content:space-between; }
-  .hand { display:flex; flex-wrap:wrap; gap:7px; justify-content:center; }
+  .hand { display:flex; flex-wrap:nowrap; gap:7px; justify-content:flex-start;
+    overflow-x:auto; padding:18px 6px 10px; scrollbar-width:thin;
+    -webkit-overflow-scrolling:touch; }
+  .hand .pcard { flex:none; }
+  .hand .pcard.selected { transform:translateY(-16px) scale(1.08);
+    outline:3px solid #4ade80; box-shadow:0 14px 24px rgba(0,0,0,.5); }
+  body.card-size-s .hand .pcard { width:46px; height:66px; font-size:15px; }
+  body.card-size-l .hand .pcard { width:68px; height:96px; font-size:21px; }
+  .emoji-bar { display:flex; gap:6px; justify-content:center; margin:8px 0; flex-wrap:wrap; }
+  .emoji-bar button { width:auto; padding:7px 11px; font-size:19px; margin:0;
+    background:rgba(0,0,0,.35); border:1px solid rgba(255,213,77,.4); border-radius:14px; }
+  .float-emoji { position:fixed; left:50%; bottom:38%; font-size:64px; z-index:70;
+    pointer-events:none; animation:floatUp 2.2s ease forwards; text-align:center; }
+  .float-emoji .who { display:block; font-size:14px; font-weight:800; color:#ffd54d;
+    text-shadow:0 2px 6px #000; }
+  @keyframes floatUp { 0% { transform:translate(-50%,30px) scale(.6); opacity:0; }
+    20% { opacity:1; transform:translate(-50%,0) scale(1.15); }
+    100% { transform:translate(-50%,-150px) scale(1); opacity:0; } }
+  .chat-box { max-height:150px; overflow-y:auto; text-align:left; font-size:14px;
+    background:rgba(0,0,0,.28); border-radius:12px; padding:8px 10px; margin-bottom:8px; }
+  .chat-box .msg { padding:3px 0; border-bottom:1px solid rgba(255,255,255,.06); }
+  .chat-box .msg b { color:#ffd54d; }
   .hand .pcard { width:56px; height:80px; cursor:pointer; transition:transform .12s; }
   .hand .pcard.legal { outline:3px solid #ffd54d; transform:translateY(-6px); }
   .hand .pcard.illegal { opacity:.45; }
@@ -167,7 +188,8 @@
 
   <!-- HOME -->
   <div id="screen-home" class="hidden">
-    <div class="card-box"><div id="my-profile"></div></div>
+    <div class="card-box"><div id="my-profile"></div><div id="my-stats" style="margin-top:10px"></div></div>
+    <button id="notify-toggle" class="secondary">🔔 Notifications: OFF</button>
     <div class="card-box">
       <h2>👥 Players</h2>
       <div id="players-stats"></div>
@@ -223,6 +245,16 @@
       <button id="speaker-btn-lobby" class="secondary">🔊 Speaker On</button>
     </div>
     <div class="empty" id="voice-status-lobby"></div>
+
+    <div class="emoji-bar" id="emoji-bar-lobby"></div>
+    <div class="card-box">
+      <h2>💬 Messages</h2>
+      <div class="chat-box" id="chat-list-lobby"><div class="empty">No messages yet</div></div>
+      <div class="row">
+        <input type="text" id="chat-input-lobby" placeholder="Type a message…" maxlength="200" style="flex:3;margin:0">
+        <button class="small" id="chat-send-lobby" style="flex:1">Send</button>
+      </div>
+    </div>
     <button id="start-game">Start Game</button>
     <div class="empty" id="lobby-wait">Waiting for the host to start… (minimum 2 players)</div>
     <button id="refresh-lobby" class="secondary">🔄 Refresh</button>
@@ -237,13 +269,31 @@
       <div class="trick" id="trick"></div>
     </div>
     <div class="turn-banner" id="turn-banner"></div>
-    <div class="hand-label"><span>🃏 Your cards</span><span id="hand-count"></span></div>
+    <div class="hand-label"><span>🃏 Your cards (♠ Hukam · ♥ Paan · ♣ Chirya · ♦ Eent)</span><span id="hand-count"></span></div>
     <div class="hand" id="hand"></div>
+    <div class="row">
+      <button id="throw-card" class="hidden">Throw selected card</button>
+    </div>
+    <div class="row" style="margin-bottom:8px">
+      <button class="secondary small" data-cardsize="s">Cards S</button>
+      <button class="secondary small" data-cardsize="m">Cards M</button>
+      <button class="secondary small" data-cardsize="l">Cards L</button>
+    </div>
     <div class="voice-bar" style="margin-top:16px">
       <button id="mic-btn-game" class="secondary">🎤 Mic ON</button>
       <button id="speaker-btn-game" class="secondary">🔊 Speaker On</button>
     </div>
     <div class="empty" id="voice-status-game"></div>
+
+    <div class="emoji-bar" id="emoji-bar-game"></div>
+    <div class="card-box">
+      <h2>💬 Messages</h2>
+      <div class="chat-box" id="chat-list-game"><div class="empty">No messages yet</div></div>
+      <div class="row">
+        <input type="text" id="chat-input-game" placeholder="Type a message…" maxlength="200" style="flex:3;margin:0">
+        <button class="small" id="chat-send-game" style="flex:1">Send</button>
+      </div>
+    </div>
     <button id="leave-game" class="secondary">Leave game</button>
   </div>
 
@@ -376,6 +426,7 @@ var invitedIds = {}; var requestedRooms = {}; var joinRequests = [];
 var botMode = false, botCount = 3, botTimer = null;
 var liveGames = [], spectating = false;
 var busy = {};
+var selectedCard = null;
 
 function $(id) { return document.getElementById(id); }
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
@@ -464,13 +515,44 @@ function listenLobbyData() {
   }));
 }
 
+var prevOnlineIds = null;
+function notify(title, body) {
+  if (localStorage.getItem("thulla-notify") !== "on") return;
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
+  try { new Notification(title, { body: body, icon: "icon-192.png" }); } catch (e) {}
+}
+function botStats() {
+  try { return JSON.parse(localStorage.getItem("thulla-stats") || "{}"); }
+  catch (e) { return {}; }
+}
+function renderStats() {
+  var el = $("my-stats");
+  if (!el) return;
+  var st = botStats();
+  el.innerHTML = '<div class="stats-row">' +
+    '<div class="stat"><div class="num">' + (st.points || 0) + '</div><div class="lbl">⭐ POINTS</div></div>' +
+    '<div class="stat"><div class="num">' + (st.games || 0) + '</div><div class="lbl">🎴 GAMES</div></div>' +
+    '<div class="stat online"><div class="num">' + (st.wins || 0) + '</div><div class="lbl">🏆 WINS</div></div>' +
+    '<div class="stat offline"><div class="num">' + (st.bhabhi || 0) + '</div><div class="lbl">😄 BHABHI</div></div></div>';
+}
+function recordBotResult(game) {
+  if (game._statsRecorded) return;
+  game._statsRecorded = true;
+  var st = botStats();
+  st.games = (st.games || 0) + 1;
+  if (game.bhabhi === me.id) { st.bhabhi = (st.bhabhi || 0) + 1; }
+  else if (game.finishOrder[0] === me.id) { st.wins = (st.wins || 0) + 1; st.points = (st.points || 0) + 10; }
+  else { st.points = (st.points || 0) + 5; }
+  localStorage.setItem("thulla-stats", JSON.stringify(st));
+  renderStats();
+}
 function applyPlayers(snap) {
   var now = Date.now();
   onlinePlayers = []; allPlayers = [];
   snap.forEach(function (d) {
     var p = d.data();
     if (!p.name || !p.username) return; // demo/old users hidden
-    var online = now - (p.onlineAt || 0) < 60000;
+    var online = now - (p.onlineAt || 0) < 90000;
     var entry = { id: d.id, name: p.name, username: p.username || "", photo: p.photo || "", room: p.room || "", voice: p.voice || "", online: online, onlineAt: p.onlineAt || 0 };
     if (d.id !== me.id) {
       allPlayers.push(entry);
@@ -481,6 +563,14 @@ function applyPlayers(snap) {
     if (a.online !== b.online) return a.online ? -1 : 1;
     return b.onlineAt - a.onlineAt;
   });
+  var nowOnline = {};
+  onlinePlayers.forEach(function (p) { nowOnline[p.id] = p; });
+  if (prevOnlineIds) {
+    Object.keys(nowOnline).forEach(function (id) {
+      if (!prevOnlineIds[id]) notify("Thulla Game", nowOnline[id].name + " is online now 🟢");
+    });
+  }
+  prevOnlineIds = nowOnline;
   renderOnline(); renderInviteList(); renderVoice(); connectVoicePeers();
 }
 function lastSeenText(ts) {
@@ -804,9 +894,80 @@ function renderMyProfile() {
     "<span><b>" + esc(me.name) + '</b> <span class="uname">@' + esc(me.username) + "</span>" +
     '<br><span class="status-text on">🟢 Online</span></span>' +
     '<span class="badge">your ID</span></div>';
+  renderStats();
+}
+var lastEmojiAt = 0;
+function showFloatEmoji(emoji, who) {
+  var d = document.createElement("div");
+  d.className = "float-emoji";
+  d.innerHTML = esc(emoji) + '<span class="who">' + esc(who || "") + "</span>";
+  document.body.appendChild(d);
+  setTimeout(function () { d.remove(); }, 2300);
+}
+function sendEmoji(emoji) {
+  showFloatEmoji(emoji, me.name);
+  if (botMode || !roomCode) return;
+  db.collection("rooms").doc(roomCode)
+    .update({ emoji: { from: me.id, name: me.name, emoji: emoji, at: Date.now() } })
+    .catch(function () {});
+}
+function sendChat(where) {
+  var input = $("chat-input-" + where);
+  var text = input.value.trim();
+  if (!text) return;
+  input.value = "";
+  var msg = { from: me.id, name: me.name, text: text, at: Date.now() };
+  if (botMode) {
+    room.chat = (room.chat || []).concat([msg]).slice(-30);
+    renderChat();
+    setTimeout(function () {
+      room.chat = room.chat.concat([{ from: "bot1", name: BOT_NAMES[0],
+        text: "Nice move! 😄", at: Date.now() }]).slice(-30);
+      renderChat();
+    }, 1200);
+    return;
+  }
+  if (!roomCode) return;
+  db.collection("rooms").doc(roomCode).update({
+    chat: firebase.firestore.FieldValue.arrayUnion(msg)
+  }).catch(function () { toast("Message not sent — check internet"); });
+}
+function renderChat() {
+  var msgs = (room && room.chat) || [];
+  ["lobby", "game"].forEach(function (where) {
+    var el = $("chat-list-" + where);
+    if (!el) return;
+    el.innerHTML = msgs.length ? msgs.slice(-30).map(function (m) {
+      return '<div class="msg"><b>' + esc(m.name) + ":</b> " + esc(m.text) + "</div>";
+    }).join("") : '<div class="empty">No messages yet</div>';
+    el.scrollTop = el.scrollHeight;
+  });
+}
+function wireEmojiChat() {
+  var emojis = ["😂", "😎", "🔥", "👏", "😱", "🤔", "💪", "🎉"];
+  ["lobby", "game"].forEach(function (where) {
+    var bar = $("emoji-bar-" + where);
+    if (bar && !bar.children.length) {
+      bar.innerHTML = emojis.map(function (e) {
+        return '<button data-emoji="' + e + '">' + e + "</button>";
+      }).join("");
+      bar.querySelectorAll("[data-emoji]").forEach(function (b) {
+        b.onclick = function () { sendEmoji(b.getAttribute("data-emoji")); };
+      });
+    }
+    var send = $("chat-send-" + where);
+    if (send) send.onclick = function () { sendChat(where); };
+    var input = $("chat-input-" + where);
+    if (input) input.onkeydown = function (e) { if (e.key === "Enter") sendChat(where); };
+  });
 }
 function renderRoom() {
   if (!room) return;
+  wireEmojiChat(); renderChat();
+  if (room.emoji && room.emoji.at > lastEmojiAt) {
+    lastEmojiAt = room.emoji.at;
+    if (room.emoji.from !== me.id) showFloatEmoji(room.emoji.emoji, room.emoji.name);
+  }
   if (room.status === "lobby") {
     show("lobby");
     $("lobby-code").textContent = roomCode;
@@ -974,11 +1135,26 @@ function renderGame(game) {
   $("hand-count").textContent = meP ? meP.hand.length + " cards" : "";
   $("hand").innerHTML = meP ? meP.hand.map(function (card) {
     var cls = myTurn ? (legal.indexOf(card) !== -1 ? "legal" : "illegal") : "";
-    return '<div data-card="' + card + '">' + cardHtml(card, cls) + "</div>";
+    return '<div data-card="' + card + '">' + cardHtml(card, cls + (card === selectedCard ? " selected" : "")) + "</div>";
   }).join("") : "";
   $("hand").querySelectorAll("[data-card]").forEach(function (el) {
-    el.onclick = function () { soundSwipe(); submitMove(me.id, el.getAttribute("data-card")); };
+    el.onclick = function () {
+      var card = el.getAttribute("data-card");
+      if (selectedCard === card) { // second tap throws
+        selectedCard = null; soundSwipe(); submitMove(me.id, card); return;
+      }
+      selectedCard = card; soundSwipe(); renderGame(game);
+    };
   });
+  var throwBtn = $("throw-card");
+  if (throwBtn) {
+    throwBtn.classList.toggle("hidden", !(myTurn && selectedCard));
+    throwBtn.onclick = function () {
+      if (!selectedCard) return;
+      var c = selectedCard; selectedCard = null;
+      soundSwipe(); submitMove(me.id, c);
+    };
+  }
   if (meP && meP.out) $("turn-banner").textContent = "✅ You are safe! Watching the game…";
   if (spectating) {
     $("turn-banner").textContent = "👀 Watch mode — " +
@@ -1109,6 +1285,7 @@ function renderResult(game) {
   rows.push('<div class="result-line"><span>😄 ' + esc(b ? b.name : "") +
     '</span><span style="color:#ffd54d;font-weight:800">BHABHI</span></div>');
   $("result-list").innerHTML = rows.join("");
+  if (botMode) recordBotResult(game);
   $("play-again").classList.toggle("hidden", !isHost());
   $("result-wait").classList.toggle("hidden", isHost());
 }
@@ -1155,8 +1332,13 @@ function renderVoice() {
     }
     statusEl.innerHTML = '<div class="voice-people">' + inVoice.map(function (p) {
       var speaking = speakingNow[p.id];
+      var conn = "";
+      if (p.id !== me.id && voicePeers[p.id]) {
+        var st = voicePeers[p.id].pc.connectionState;
+        conn = st === "connected" ? " ✅" : " ⏳";
+      }
       return '<span class="voice-chip' + (speaking ? " speaking" : "") + '">' +
-        (speaking ? "🗣️ " : "🎙️ ") + esc(p.name) + (p.id === me.id ? " (you)" : "") + "</span>";
+        (speaking ? "🗣️ " : "🎙️ ") + esc(p.name) + (p.id === me.id ? " (you)" : "") + conn + "</span>";
     }).join("") + "</div>";
   });
 }
@@ -1462,6 +1644,35 @@ $("settings-save").onclick = function () {
 };
 wirePhotoInput("settings-photo", "settings-avatar");
 $("create-room").onclick = createRoom;
+document.querySelectorAll("[data-cardsize]").forEach(function (b) {
+  b.onclick = function () {
+    var size = b.getAttribute("data-cardsize");
+    document.body.classList.remove("card-size-s", "card-size-l");
+    if (size !== "m") document.body.classList.add("card-size-" + size);
+    localStorage.setItem("thulla-card-size", size);
+  };
+});
+(function () {
+  var size = localStorage.getItem("thulla-card-size");
+  if (size && size !== "m") document.body.classList.add("card-size-" + size);
+})();
+function renderNotifyToggle() {
+  var on = localStorage.getItem("thulla-notify") === "on";
+  $("notify-toggle").textContent = on ? "🔔 Notifications: ON" : "🔔 Notifications: OFF";
+}
+$("notify-toggle").onclick = function () {
+  var on = localStorage.getItem("thulla-notify") === "on";
+  if (on) { localStorage.setItem("thulla-notify", "off"); renderNotifyToggle(); return; }
+  if (!("Notification" in window)) { toast("Notifications are not supported here"); return; }
+  Notification.requestPermission().then(function (perm) {
+    if (perm === "granted") {
+      localStorage.setItem("thulla-notify", "on");
+      toast("Notifications on — you will know when friends come online");
+    } else toast("Notification permission was not granted");
+    renderNotifyToggle();
+  });
+};
+renderNotifyToggle();
 $("mic-btn-lobby").onclick = toggleMic;
 $("mic-btn-game").onclick = toggleMic;
 $("speaker-btn-lobby").onclick = toggleSpeaker;
