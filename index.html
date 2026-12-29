@@ -1301,7 +1301,7 @@ function submitMove(pid, card) {
     var victim = game.players[game.turn] ? game.players[game.turn].id : null;
     game.consecutiveThulla = (room.game && room.game.thullaVictim === victim) ? ((room.game.consecutiveThulla || 1) + 1) : 1;
     game.thullaVictim = victim;
-  } else { game.consecutiveThulla = 0; game.thullaVictim = null; }
+  } else if (room.game) { game.consecutiveThulla = room.game.consecutiveThulla || 0; game.thullaVictim = room.game.thullaVictim || null; }
   // Optimistic local render, then sync. Transaction guards against stale state.
   room.game = game; room.status = status; renderRoom();
   if (botMode) { scheduleBots(); return; }
