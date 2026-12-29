@@ -219,9 +219,8 @@
       <div id="invite-list"><div class="empty">No friend online right now</div></div>
     </div>
     <div class="voice-bar">
-      <button id="voice-btn-lobby" class="secondary">🎙️ Voice join</button>
-      <button id="mic-btn-lobby" class="secondary hidden">🎤 Mic ON</button>
-      <button id="speaker-btn-lobby" class="secondary hidden">🔊 Speaker ON</button>
+      <button id="mic-btn-lobby" class="secondary">🎤 Mic ON</button>
+      <button id="speaker-btn-lobby" class="secondary">🔊 Speaker ON</button>
     </div>
     <div class="empty" id="voice-status-lobby"></div>
     <button id="start-game">Start Game</button>
@@ -241,9 +240,8 @@
     <div class="hand-label"><span>🃏 Your cards</span><span id="hand-count"></span></div>
     <div class="hand" id="hand"></div>
     <div class="voice-bar" style="margin-top:16px">
-      <button id="voice-btn-game" class="secondary">🎙️ Voice join</button>
-      <button id="mic-btn-game" class="secondary hidden">🎤 Mic ON</button>
-      <button id="speaker-btn-game" class="secondary hidden">🔊 Speaker ON</button>
+      <button id="mic-btn-game" class="secondary">🎤 Mic ON</button>
+      <button id="speaker-btn-game" class="secondary">🔊 Speaker ON</button>
     </div>
     <div class="empty" id="voice-status-game"></div>
     <button id="leave-game" class="secondary">Leave game</button>
@@ -755,6 +753,7 @@ function joinRoom(code) {
 }
 function enterRoom() {
   localStorage.setItem("thulla-last-room", roomCode);
+  if (!botMode && !spectating) setTimeout(function () { if (!voiceOn) startVoice(); }, 600);
   prevGameSnap = null;
   if (roomUnsub) roomUnsub();
   roomUnsub = db.collection("rooms").doc(roomCode).onSnapshot(function (doc) {
@@ -882,6 +881,11 @@ function ensureAudio() {
 }
 document.addEventListener("touchstart", ensureAudio, { passive: true });
 document.addEventListener("click", ensureAudio);
+document.addEventListener("click", function () {
+  document.querySelectorAll("audio[id^='voice-audio-']").forEach(function (a) {
+    if (a.paused && speakerOn) a.play().catch(function () {});
+  });
+});
 function noiseBurst(dur, freqFrom, freqTo, gainVal, delay) {
   var ctx = ensureAudio(); if (!ctx) return;
   var t = ctx.currentTime + (delay || 0);
@@ -1114,7 +1118,7 @@ function renderResult(game) {
 
 /* ---------- real-time voice chat (WebRTC, Firestore signaling) ---------- */
 var voiceOn = false, micOn = true, speakerOn = true, localStream = null, voicePeers = {}, voiceSignalUnsub = null;
-var speakingNow = {}, analysers = {};
+var speakingNow = {}, analysers = {}, handledSignals = {};
 var ICE_SERVERS = [
   { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:stun1.l.google.com:19302" },
@@ -1132,17 +1136,12 @@ function sendSignal(to, type, data) {
 }
 function renderVoice() {
   ["lobby", "game"].forEach(function (where) {
-    var joinBtn = $("voice-btn-" + where);
     var micBtn = $("mic-btn-" + where);
     var spkBtn = $("speaker-btn-" + where);
     var statusEl = $("voice-status-" + where);
-    if (!joinBtn) return;
-    joinBtn.textContent = voiceOn ? "📞 Voice leave" : "🎙️ Voice join";
-    joinBtn.classList.toggle("off", voiceOn);
-    micBtn.classList.toggle("hidden", !voiceOn);
-    spkBtn.classList.toggle("hidden", !voiceOn);
-    micBtn.textContent = micOn ? "🎤 Mic ON" : "🔇 Mic OFF";
-    micBtn.classList.toggle("off", !micOn);
+    if (!micBtn) return;
+    micBtn.textContent = !voiceOn ? "🎤 Mic join karo" : (micOn ? "🎤 Mic ON" : "🔇 Mic OFF");
+    micBtn.classList.toggle("off", voiceOn && !micOn);
     spkBtn.textContent = speakerOn ? "🔊 Speaker ON" : "🔈 Speaker OFF";
     spkBtn.classList.toggle("off", !speakerOn);
     if (!statusEl) return;
@@ -1164,7 +1163,8 @@ function renderVoice() {
   });
 }
 function toggleMic() {
-  if (!voiceOn || !localStream) return;
+  if (!voiceOn) { startVoice(); return; }
+  if (!localStream) return;
   micOn = !micOn;
   localStream.getAudioTracks().forEach(function (t) { t.enabled = micOn; });
   toast(micOn ? "🎤 Mic ON — ab dost sunenge" : "🔇 Mic OFF — dost nahi sun sakte");
@@ -1234,7 +1234,14 @@ function makePeer(pid) {
   return entry;
 }
 function connectToPeer(pid) {
-  if (!voiceOn || pid === me.id || voicePeers[pid]) return;
+  if (!voiceOn || pid === me.id) return;
+  if (voicePeers[pid]) {
+    var st = voicePeers[pid].pc.connectionState;
+    if (st === "failed" || st === "closed" || st === "disconnected") {
+      try { voicePeers[pid].pc.close(); } catch (e) {}
+      delete voicePeers[pid];
+    } else return;
+  }
   var entry = makePeer(pid);
   if (me.id < pid) { // deterministic initiator avoids offer glare
     entry.pc.createOffer().then(function (offer) {
@@ -1285,15 +1292,22 @@ function startVoice() {
   navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
     localStream = stream; voiceOn = true; micOn = true; speakerOn = true;
     watchSpeaking(me.id, stream); heartbeat();
+    var onSignals = function (snap) {
+      snap.forEach(function (doc) {
+        if (handledSignals[doc.id]) return;
+        handledSignals[doc.id] = true;
+        var sig = doc.data();
+        if (Date.now() - (sig.createdAt || 0) < 120000) handleSignal(sig);
+        doc.ref.delete().catch(function () {});
+      });
+    };
     voiceSignalUnsub = voiceSignalRef().where("to", "==", me.id)
-      .onSnapshot(function (snap) {
-        snap.docChanges().forEach(function (change) {
-          if (change.type !== "added") return;
-          var sig = change.doc.data();
-          if (Date.now() - (sig.createdAt || 0) < 60000) handleSignal(sig);
-          change.doc.ref.delete().catch(function () {});
-        });
-      }, function () {});
+      .onSnapshot(onSignals, function () {});
+    window._voiceSignalPoll = setInterval(function () {
+      if (!voiceOn || !roomCode) return;
+      voiceSignalRef().where("to", "==", me.id).get({ source: "server" })
+        .then(onSignals).catch(function () {});
+    }, 3000);
     connectVoicePeers();
     toast("🎙️ Voice on! Ab bolo, dost sunenge");
     renderVoice();
@@ -1304,6 +1318,8 @@ function startVoice() {
 function stopVoice() {
   voiceOn = false;
   if (voiceSignalUnsub) { voiceSignalUnsub(); voiceSignalUnsub = null; }
+  if (window._voiceSignalPoll) { clearInterval(window._voiceSignalPoll); window._voiceSignalPoll = null; }
+  handledSignals = {};
   Object.keys(voicePeers).forEach(function (pid) {
     try { voicePeers[pid].pc.close(); } catch (e) {}
     var audio = document.getElementById("voice-audio-" + pid);
@@ -1424,8 +1440,6 @@ $("settings-save").onclick = function () {
 };
 wirePhotoInput("settings-photo", "settings-avatar");
 $("create-room").onclick = createRoom;
-$("voice-btn-lobby").onclick = toggleVoice;
-$("voice-btn-game").onclick = toggleVoice;
 $("mic-btn-lobby").onclick = toggleMic;
 $("mic-btn-game").onclick = toggleMic;
 $("speaker-btn-lobby").onclick = toggleSpeaker;
