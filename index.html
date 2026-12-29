@@ -1155,7 +1155,7 @@ function gameSounds(game) {
       var victimName = (game.event || "").replace("Thulla! ", "").split(" picks up")[0];
       var isConsecutive = window._lastThullaVictim === victimName;
       window._lastThullaVictim = victimName;
-      setTimeout(function () { soundThulla(); if (isConsecutive || (game.consecutiveThulla || 1) >= 2) setTimeout(soundAmmi, 1500); }, wait);
+      setTimeout(function () { if (isConsecutive) soundAmmi(); else soundThulla(); }, wait);
     }
     else if (snap.status === "finished") soundWin();
     else soundCardThrow();
