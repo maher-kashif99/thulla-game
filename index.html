@@ -1998,5 +1998,28 @@ else if (me.username) {
 })();
 
 </script>
+
+<div id="sound-gate" class="hidden" style="position:fixed;inset:0;background:rgba(3,40,24,.96);z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;text-align:center">
+  <div style="font-size:64px">🔊</div>
+  <div style="color:#ffd54d;font-size:28px;font-weight:900">Enable Sound &amp; Voice</div>
+  <div style="color:#fff;font-size:17px;max-width:420px">Tap the button below and allow microphone permission, so you can hear the game sounds and talk with your friends.</div>
+  <button id="sound-gate-btn" style="font-size:20px;padding:16px 34px;border-radius:16px">🎤 Allow &amp; Start</button>
+</div>
+
+<script>
+(function () {
+  var isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  if (!isIOS) return;
+  var gate = document.getElementById("sound-gate");
+  gate.classList.remove("hidden");
+  document.getElementById("sound-gate-btn").onclick = function () {
+    try { ensureAudio(); } catch (e) {}
+    try { var a = new Audio(THULLA_AUDIO); a.volume = 0.01; a.play().catch(function () {}); setTimeout(function(){ a.pause(); }, 300); } catch (e) {}
+    gate.classList.add("hidden");
+    if (typeof startVoice === "function" && roomCode) startVoice();
+    toast("Sound enabled. Join a room and tap Mic if voice does not start");
+  };
+})();
+</script>
 </body>
 </html>
