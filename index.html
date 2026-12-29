@@ -1242,6 +1242,14 @@ function botChoose(game, pid) {
     // Lead low from longest suit; avoid leading Ace/King early
     var safe = byVal.filter(function (c) { return E.valueOf(c) <= 11; });
     var pool = safe.length ? safe : byVal;
+    // Avoid leading the same suit that just caused a thulla
+    if (game.lastTrick && game.lastTrick.length && /Thulla/.test(game.lastEvent || "")) {
+      var badSuit = E.suitOf(game.lastTrick[0].card);
+      var alt = pool.filter(function (c) { return E.suitOf(c) !== badSuit; });
+      if (alt.length) pool = alt;
+    }
+    // Add variety so bots do not repeat the exact same lead
+    if (pool.length > 2 && Math.random() < 0.35) return pool[Math.floor(Math.random() * Math.min(3, pool.length))];
     return pool.slice().sort(function (a, b) {
       var d = counts[E.suitOf(b)] - counts[E.suitOf(a)];
       return d !== 0 ? d : E.valueOf(a) - E.valueOf(b);
