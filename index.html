@@ -1152,7 +1152,10 @@ function gameSounds(game) {
     if (snap.event.indexOf("Thulla!") === 0) {
       var wait = Math.max(0, (game.thullaAt || Date.now()) + 2000 - Date.now());
       thullaLockUntil = Date.now() + wait + 4900;
-      setTimeout(function () { soundThulla(); if ((game.consecutiveThulla || 1) >= 2) setTimeout(soundAmmi, 5000); }, wait);
+      var victimName = (game.event || "").replace("Thulla! ", "").split(" picks up")[0];
+      var isConsecutive = window._lastThullaVictim === victimName;
+      window._lastThullaVictim = victimName;
+      setTimeout(function () { soundThulla(); if (isConsecutive || (game.consecutiveThulla || 1) >= 2) setTimeout(soundAmmi, 1500); }, wait);
     }
     else if (snap.status === "finished") soundWin();
     else soundCardThrow();
