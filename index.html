@@ -489,7 +489,7 @@ function heartbeat() {
   if (!me.name) return;
   db.collection("players").doc(me.id).set({
     name: me.name, username: me.username, photo: me.photo || "",
-    onlineAt: Date.now(), room: roomCode || "",
+    onlineAt: Date.now(), room: (botMode || spectating) ? "" : (roomCode || ""),
     voice: (voiceOn && roomCode && !botMode) ? roomCode : ""
   }, { merge: true }).catch(function () {});
 }
@@ -544,6 +544,7 @@ function listenLobbyData() {
   lobbyUnsubs.push(db.collection("invites").where("toId", "==", me.id).onSnapshot(function (snap) {
     snap.forEach(function (d) {
       var inv = d.data();
+      if (inv.status === "pending" && Date.now() - (inv.createdAt || 0) > 30 * 60 * 1000) { db.collection("invites").doc(d.id).update({ status: "expired" }).catch(function () {}); return; }
       if (inv.status === "pending" && !window._notifiedInvites) window._notifiedInvites = {}; if (inv.status === "pending" && !window._notifiedInvites[inv.id]) { window._notifiedInvites[inv.id] = true; notify("Thulla Game", (inv.fromName || "A friend") + " invited you to a room 🎴"); } if (inv.status === "pending" && Date.now() - inv.createdAt < 5 * 60 * 1000 && !roomCode) {
         currentInvite = { id: d.id, roomCode: inv.roomCode };
         $("invite-text").textContent = inv.fromName + " invited you to play Thulla!";
@@ -773,6 +774,8 @@ function renderLiveGames() {
   });
 }
 function watchGame(code) {
+  if (botMode || (roomCode && roomCode !== code)) leaveRoom(true);
+  stopVoice();
   spectating = true; roomCode = code;
   if (roomUnsub) roomUnsub();
   roomUnsub = db.collection("rooms").doc(code).onSnapshot(function (doc) {
@@ -837,7 +840,7 @@ function renderJoinRequests() {
 }
 function answerJoinRequest(reqId, accept) {
   var req = joinRequests.find(function (r) { return r.id === reqId; });
-  if (!req) return;
+  if (!req || req.roomCode !== roomCode) return;
   if (!accept) {
     db.collection("joinRequests").doc(reqId).update({ status: "declined" }).catch(function () {});
     toast("Request declined"); return;
@@ -868,7 +871,7 @@ function makeCode() {
 }
 function createRoom() {
   if (busy.create) return; busy.create = true;
-  if (roomCode && !botMode) leaveRoom(true);
+  if (roomCode || botMode || spectating) leaveRoom(true);
   $("create-room").disabled = true;
   invitedIds = {};
   var attempt = function () {
@@ -890,6 +893,7 @@ function joinRoom(code) {
   if (busy.join) return;
   code = (code || "").trim().toUpperCase();
   if (!code) { toast("Enter the invite code"); return; }
+  if (botMode || spectating || (roomCode && roomCode !== code)) leaveRoom(true);
   busy.join = true;
   var ref = db.collection("rooms").doc(code);
   db.runTransaction(function (tx) {
@@ -909,7 +913,8 @@ function joinRoom(code) {
 }
 function enterRoom() {
   localStorage.setItem("thulla-last-room", roomCode);
-  if (!botMode && !spectating) setTimeout(function () { if (!voiceOn) startVoice(); }, 600);
+  var enteredCode = roomCode;
+  if (!botMode && !spectating) setTimeout(function () { if (!voiceOn && roomCode === enteredCode && !botMode && !spectating) startVoice(); }, 600);
   prevGameSnap = null;
   if (roomUnsub) roomUnsub();
   roomUnsub = db.collection("rooms").doc(roomCode).onSnapshot(function (doc) {
@@ -964,7 +969,7 @@ function renderMyProfile() {
   if (!el) return;
   el.innerHTML = '<div class="player-line">' + avatarPresenceHtml(me.name, me.photo, true) +
     "<span><b>" + esc(me.name) + '</b> <span class="uname">@' + esc(me.username) + "</span>" +
-    '<br><span class="status-text on">🟢 Online</span> ' + (function(){ var sh = (typeof shopState === "function") ? shopState() : {}; var it = (typeof SHOP_ITEMS !== "undefined") ? SHOP_ITEMS.find(function(x){ return x.id === sh.equipped; }) : null; return it ? '<span class="badge">' + it.icon + " " + it.name + "</span>" : ""; })() + '</span>' +
+    '<br><span class="status-text on">🟢 Online</span> ' + (function(){ var sh = (typeof shopState === "function") ? shopState() : {}; var it = (typeof SHOP_ITEMS !== "undefined" && sh[sh.equipped]) ? SHOP_ITEMS.find(function(x){ return x.id === sh.equipped; }) : null; return it ? '<span class="badge">' + it.icon + " " + it.name + "</span>" : ""; })() + '</span>' +
     '<span class="badge">your ID</span></div>';
   renderStats();
 }
@@ -1014,7 +1019,8 @@ function sendChat(where) {
 var lastChatKey = "";
 function renderChat() {
   var msgs = (room && room.chat) || [];
-  var key = msgs.length + ":" + (msgs.length ? msgs[msgs.length - 1].at : 0);
+  var lastMsg = msgs[msgs.length - 1] || {};
+  var key = msgs.length + ":" + (lastMsg.at || 0) + ":" + (lastMsg.from || "") + ":" + (lastMsg.text || "");
   if (key === lastChatKey) return;
   lastChatKey = key;
   ["lobby", "game"].forEach(function (where) {
@@ -1088,21 +1094,27 @@ function startGame() {
   db.collection("rooms").doc(roomCode).get({ source: "server" }).then(function (doc) {
     if (!doc.exists) return;
     room = doc.data();
+    if (room.status !== "lobby") { renderRoom(); return; }
     if (room.players.length < 2) { renderRoom(); toast("Wait — only " + room.players.length + " player in room"); return; }
     prevGameSnap = null;
     var game = E.startGame(room.players);
+    if (room.game && game.version <= room.game.version) game.version = room.game.version + 1000;
     return db.collection("rooms").doc(roomCode).update({ status: "playing", game: game, updatedAt: Date.now() });
   }).catch(function () { toast("Could not start. Check internet."); })
     .finally(function () { busy.start = false; });
 }
 function playAgain() {
   if (botMode) { startBotGame(); return; }
-  if (!isHost()) return;
+  if (!isHost() || busy.playAgain) return;
+  if (!room || room.status !== "finished") return;
   if (room.players.length < 2) { toast("At least 2 players are needed to play again"); return; }
+  busy.playAgain = true;
   prevGameSnap = null;
   var game = E.startGame(room.players);
+  if (room.game && game.version <= room.game.version) game.version = room.game.version + 1000;
   db.collection("rooms").doc(roomCode).update({ status: "playing", game: game, updatedAt: Date.now() })
-    .catch(function () { toast("Could not restart. Check internet."); });
+    .catch(function () { toast("Could not restart. Check internet."); })
+    .finally(function () { busy.playAgain = false; });
 }
 
 
@@ -1281,6 +1293,7 @@ var BOT_NAMES = ["Bot Ali", "Bot Sheru", "Bot Raja", "Bot Munna", "Bot Goga", "B
 window.botLevel = localStorage.getItem("thulla-bot-level") || "medium";
 function botChoose(game, pid) {
   var legal0 = E.legalCards(game, pid);
+  if (!legal0.length) return null;
   if (window.botLevel === "easy" && Math.random() < 0.6) return legal0[Math.floor(Math.random() * legal0.length)];
   if (window.botLevel === "medium" && Math.random() < 0.25) return legal0[Math.floor(Math.random() * legal0.length)];
   var legal = E.legalCards(game, pid);
@@ -1353,29 +1366,47 @@ function submitMove(pid, card) {
   if (Date.now() < thullaLockUntil && pid === me.id) {
     toast("😂 Thulla! Wait for the sound to finish…"); return;
   }
-  if (!room || !room.game) return;
+  if (!room || !room.game || !card) return;
   var game = JSON.parse(JSON.stringify(room.game));
   try { E.playCard(game, pid, card); }
-  catch (e) { toast("You must follow the suit if you have it"); return; }
+  catch (e) {
+    var tp0 = room.game.players[room.game.turn];
+    toast(tp0 && tp0.id !== pid ? "Wait for your turn" : "You must follow the suit if you have it");
+    return;
+  }
   var status = game.status === "finished" ? "finished" : "playing";
   if ((game.event || "").indexOf("Thulla!") === 0) {
     game.thullaAt = Date.now();
     var victim = game.players[game.turn] ? game.players[game.turn].id : null;
     game.consecutiveThulla = (room.game && room.game.thullaVictim === victim) ? ((room.game.consecutiveThulla || 1) + 1) : 1;
     game.thullaVictim = victim;
+  } else if (room.game && game.trick.length === 0 && room.game.trick.length > 0) {
+    // A clean/first trick resolved: the thulla streak is broken, so a later
+    // thulla on the same player is not "consecutive" any more.
+    game.consecutiveThulla = 0; game.thullaVictim = null;
   } else if (room.game) { game.consecutiveThulla = room.game.consecutiveThulla || 0; game.thullaVictim = room.game.thullaVictim || null; }
   // Optimistic local render, then sync. Transaction guards against stale state.
   room.game = game; room.status = status; renderRoom();
   if (botMode) { scheduleBots(); return; }
   var ref = db.collection("rooms").doc(roomCode);
   var expectedVersion = game.version - 1;
+  var moveApplied = false;
   db.runTransaction(function (tx) {
     return tx.get(ref).then(function (doc) {
       if (!doc.exists) return;
       var r = doc.data();
       if (!r.game || r.game.version !== expectedVersion) return; // someone moved first
+      moveApplied = true;
       tx.update(ref, { game: game, status: status, updatedAt: Date.now() });
     });
+  }).then(function () {
+    if (!moveApplied) {
+      // Optimistic local move was not saved; resync instead of showing a
+      // move nobody else can see until the next poll.
+      return db.collection("rooms").doc(roomCode).get({ source: "server" }).then(function (doc) {
+        if (doc.exists) { room = doc.data(); renderRoom(); }
+      });
+    }
   }).catch(function () {
     toast("Move not saved — resyncing");
     db.collection("rooms").doc(roomCode).get({ source: "server" }).then(function (doc) {
@@ -1591,7 +1622,7 @@ function connectVoicePeers() {
     var found = allPlayers.find(function (x) { return x.id === pid; });
     if (!found || found.voice !== roomCode) {
       try { voicePeers[pid].pc.close(); } catch (e) {}
-      delete voicePeers[pid];
+      delete voicePeers[pid]; delete analysers[pid]; delete speakingNow[pid];
       var a = document.getElementById("voice-audio-" + pid);
       if (a) a.remove();
     }
@@ -1604,7 +1635,10 @@ function connectVoicePeers() {
   renderVoice();
 }
 function handleSignal(sig) {
+  if (!voiceOn || !roomCode || botMode || spectating) return;
   var pid = sig.from;
+  if (!pid || pid === me.id) return;
+  if (room && !(room.players || []).some(function (p) { return p.id === pid; })) return;
   var entry = makePeer(pid);
   if (sig.type === "offer") {
     entry.pc.setRemoteDescription(new RTCSessionDescription(JSON.parse(sig.data)))
@@ -1635,9 +1669,11 @@ var voiceStarting = false;
 function startVoice() {
   if (voiceStarting) return;
   if (voiceOn && localStream) return;
-  if (voiceOn && !localStream) stopVoice(); // upgrade listen-only to mic
   if (spectating) { toast("Spectators cannot join voice"); return; }
   if (botMode) { toast("Voice chat is not available in bot games"); return; }
+  if (!roomCode) { toast("Join a room first to use voice"); return; }
+  if (voiceOn && !localStream) stopVoice(); // upgrade listen-only to mic
+  var voiceRoom = roomCode;
   voiceStarting = true;
   setTimeout(function () { voiceStarting = false; }, 10000);
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -1647,13 +1683,19 @@ function startVoice() {
   navigator.mediaDevices.getUserMedia({ audio: {
     echoCancellation: true, noiseSuppression: true, autoGainControl: true } }).then(function (stream) {
     voiceStarting = false;
-    localStream = stream; voiceOn = true; micOn = true; speakerOn = true;
+    if (roomCode !== voiceRoom || botMode || spectating) {
+      stream.getTracks().forEach(function (t) { t.stop(); });
+      return;
+    }
+    localStream = stream; voiceOn = true; micOn = true;
     watchSpeaking(me.id, stream); heartbeat();
     var onSignals = function (snap) {
       snap.forEach(function (doc) {
         if (handledSignals[doc.id]) return;
         handledSignals[doc.id] = true;
         var sig = doc.data();
+        // Old offers/ICE left in the room replayed on rejoin and broke peers.
+        if (Date.now() - (sig.createdAt || 0) > 2 * 60 * 1000) { doc.ref.delete().catch(function () {}); return; }
         handleSignal(sig);
         doc.ref.delete().catch(function () {});
       });
@@ -1671,13 +1713,16 @@ function startVoice() {
   }).catch(function (e) {
     // Listen-only mode: join voice without mic so others can still be heard
     voiceStarting = false;
-    localStream = null; voiceOn = true; micOn = false; speakerOn = true;
+    if (roomCode !== voiceRoom || botMode || spectating) return;
+    localStream = null; voiceOn = true; micOn = false;
     heartbeat();
     var onSignals2 = function (snap) {
       snap.forEach(function (doc) {
         if (handledSignals[doc.id]) return;
         handledSignals[doc.id] = true;
-        handleSignal(doc.data());
+        var sig2 = doc.data();
+        if (Date.now() - (sig2.createdAt || 0) > 2 * 60 * 1000) { doc.ref.delete().catch(function () {}); return; }
+        handleSignal(sig2);
         doc.ref.delete().catch(function () {});
       });
     };
@@ -1732,6 +1777,8 @@ function claimUsername(username, pin) {
 function finishSetup() {
   saveMe(); heartbeat(); listenLobbyData(); renderMyProfile(); show("home"); pollLobbyData();
   toast("Welcome! Your ID is @" + me.username);
+  var inviteCode = new URLSearchParams(location.search).get("room");
+  if (inviteCode && !roomCode) joinRoom(inviteCode);
 }
 $("setup-create").onclick = function () {
   var name = $("setup-name").value.trim();
@@ -1804,6 +1851,13 @@ $("settings-save").onclick = function () {
   if (pin && pin.length < 4) { toast("Password must be at least 4 characters"); return; }
   var oldUsername = me.username;
   var apply = function () {
+    if (username !== oldUsername && oldUsername) {
+      // Points/shop are keyed by username; carry them across a rename.
+      [["thulla-stats-", oldUsername], ["thulla-shop-", oldUsername]].forEach(function (pair) {
+        var val = localStorage.getItem(pair[0] + pair[1]);
+        if (val && !localStorage.getItem(pair[0] + username)) localStorage.setItem(pair[0] + username, val);
+      });
+    }
     me.name = name; me.username = username;
     if (pendingPhoto) me.photo = pendingPhoto;
     pendingPhoto = ""; saveMe(); heartbeat(); renderMyProfile();
@@ -1980,6 +2034,7 @@ function shopState() { try { return JSON.parse(localStorage.getItem(shopKey()) |
 function saveShop(st) { localStorage.setItem(shopKey(), JSON.stringify(st)); }
 function renderShop() {
   var el = $("shop-list"); if (!el) return;
+  window._shopSig = JSON.stringify(shopState()) + ":" + (botStats().points || 0) + ":" + me.username;
   var st = botStats(), shop = shopState();
   el.innerHTML = '<div class="empty" style="text-align:left">Your points: <b>' + (st.points || 0) + '</b></div>' +
     SHOP_ITEMS.map(function (it) {
@@ -2014,12 +2069,12 @@ function applyShopStyle() {
   if (eq && !shop[eq]) eq = ""; // equipped item must actually be owned
   var style = document.getElementById("shop-style");
   if (!style) { style = document.createElement("style"); style.id = "shop-style"; document.head.appendChild(style); }
-  style.textContent = eq === "frame-royal" ? ".avatar{box-shadow:0 0 0 4px #ffd700,0 0 0 7px #b8860b,0 0 24px #ffd700!important;border-radius:50%!important}" :
-    eq === "frame-gold" ? ".avatar{box-shadow:0 0 0 3px #ffd700,0 0 18px #ffd700!important}" :
-    eq === "frame-neon" ? ".avatar{box-shadow:0 0 0 3px #c084fc,0 0 18px #a855f7!important}" :
-    eq === "frame-spider" ? ".avatar{box-shadow:0 0 0 4px #dc2626,0 0 0 7px #1d4ed8,0 0 20px #dc2626!important}" :
-    eq === "frame-diamond" ? ".avatar{box-shadow:0 0 0 4px #67e8f9,0 0 24px #22d3ee!important}" :
-    eq.indexOf("avatar-") === 0 ? ".avatar{box-shadow:0 0 0 3px #f59e0b,0 0 16px #f59e0b!important}" : "";
+  style.textContent = eq === "frame-royal" ? "#my-profile .avatar,#screen-settings .avatar{box-shadow:0 0 0 4px #ffd700,0 0 0 7px #b8860b,0 0 24px #ffd700!important;border-radius:50%!important}" :
+    eq === "frame-gold" ? "#my-profile .avatar,#screen-settings .avatar{box-shadow:0 0 0 3px #ffd700,0 0 18px #ffd700!important}" :
+    eq === "frame-neon" ? "#my-profile .avatar,#screen-settings .avatar{box-shadow:0 0 0 3px #c084fc,0 0 18px #a855f7!important}" :
+    eq === "frame-spider" ? "#my-profile .avatar,#screen-settings .avatar{box-shadow:0 0 0 4px #dc2626,0 0 0 7px #1d4ed8,0 0 20px #dc2626!important}" :
+    eq === "frame-diamond" ? "#my-profile .avatar,#screen-settings .avatar{box-shadow:0 0 0 4px #67e8f9,0 0 24px #22d3ee!important}" :
+    eq.indexOf("avatar-") === 0 ? "#my-profile .avatar,#screen-settings .avatar{box-shadow:0 0 0 3px #f59e0b,0 0 16px #f59e0b!important}" : "";
   window._specialSound = !!shop["sound-special"] && eq === "sound-special";
 }
 setInterval(function () {
@@ -2031,7 +2086,10 @@ setInterval(function () {
   // Rebuilding the shop DOM every 3s interrupted scrolling/taps; only
   // re-render while the shop overlay is actually open.
   var overlay = $("shop-overlay");
-  if (overlay && overlay.style.display === "block") renderShop();
+  if (overlay && overlay.style.display === "block") {
+    var shopSig = JSON.stringify(shopState()) + ":" + (botStats().points || 0) + ":" + me.username;
+    if (shopSig !== window._shopSig) { window._shopSig = shopSig; renderShop(); }
+  } else window._shopSig = "";
   applyShopStyle();
 }, 3000);
 
