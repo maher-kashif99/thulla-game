@@ -165,7 +165,6 @@
   <button class="menu-item" id="menu-settings">⚙️ Profile Settings</button>
   <button class="menu-item" id="menu-password">🔑 Change Password</button>
   <button class="menu-item" id="menu-notify">🔔 Notifications</button>
-  <button class="menu-item" id="menu-cardsize">🃏 Card Size: Medium</button>
   <button class="menu-item" id="menu-bots">🤖 Play with Bots</button>
   <button class="menu-item" id="menu-howto">📖 How to Play</button>
   <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana</div>
@@ -227,23 +226,8 @@
     <div class="card-box"><div id="my-profile"></div><div id="my-stats" style="margin-top:10px"></div></div>
     <button id="notify-toggle" class="secondary">🔔 Notifications: OFF</button>
     <div class="card-box">
-      <h2>👥 Players</h2>
-      <div id="players-stats"></div>
-      <div id="online-list" class="scroll-list"><div class="empty">Loading…</div></div>
-    </div>
-    <div class="card-box">
-      <h2>🔴 Live games</h2>
-      <div id="live-games-list" class="scroll-list"><div class="empty">No live games right now</div></div>
-    </div>
-    <div class="card-box">
       <h2>🎴 Open rooms</h2>
       <div id="rooms-list" class="scroll-list"><div class="empty">No open room right now. Create one!</div></div>
-    </div>
-    <div class="card-box">
-      <h2>🤖 Play with Bots</h2>
-      <div class="empty" style="text-align:left">No friends online? Play against the computer. How many bots?</div>
-      <div class="row" id="bot-count-row" style="margin:10px 0"></div>
-      <button id="start-bots">Start Bot Game</button>
     </div>
     <button id="create-room">Create Room</button>
     <div class="card-box">
@@ -658,6 +642,7 @@ window.addEventListener("pageshow", function () { heartbeat(); pollLobbyData(); 
 window.thullaRefresh = function () { heartbeat(); pollLobbyData(); pollRoom(); };
 
 function renderOnline() {
+  if (!$("online-list")) return;
   var el = $("online-list");
   var statsEl = $("players-stats");
   var registered = allPlayers.length + (me.username ? 1 : 0);
@@ -719,6 +704,7 @@ function renderRooms() {
   });
 }
 function renderLiveGames() {
+  if (!$("live-games-list")) return;
   var el = $("live-games-list");
   if (!el) return;
   if (!liveGames.length) {
@@ -1708,8 +1694,7 @@ document.querySelectorAll("[data-cardsize]").forEach(function (b) {
   };
 });
 (function () {
-  var size = localStorage.getItem("thulla-card-size");
-  if (size && size !== "m") document.body.classList.add("card-size-" + size);
+  document.body.classList.remove("card-size-s", "card-size-l"); // Medium is the standard size
 })();
 function renderNotifyToggle() {
   var on = localStorage.getItem("thulla-notify") === "on";
@@ -1735,9 +1720,6 @@ function openDrawer(open) {
   if (open) {
     $("drawer-profile").innerHTML = "<b>" + esc(me.name || "Player") + "</b>" +
       (me.username ? " · @" + esc(me.username) : "");
-    var size = localStorage.getItem("thulla-card-size") || "m";
-    $("menu-cardsize").textContent = "🃏 Card Size: " +
-      (size === "s" ? "Small" : size === "l" ? "Large" : "Medium");
     $("menu-notify").textContent = "🔔 Notifications: " +
       (localStorage.getItem("thulla-notify") === "on" ? "ON" : "OFF");
   }
@@ -1752,16 +1734,6 @@ $("menu-password").onclick = function () {
   toast("Enter a new password and tap Save Settings");
 };
 $("menu-notify").onclick = function () { $("notify-toggle").click(); setTimeout(function(){openDrawer(true);},400); };
-$("menu-cardsize").onclick = function () {
-  var order = ["s", "m", "l"];
-  var cur = localStorage.getItem("thulla-card-size") || "m";
-  var next = order[(order.indexOf(cur) + 1) % 3];
-  document.body.classList.remove("card-size-s", "card-size-l");
-  if (next !== "m") document.body.classList.add("card-size-" + next);
-  localStorage.setItem("thulla-card-size", next);
-  openDrawer(true);
-  toast("Card size: " + (next === "s" ? "Small" : next === "l" ? "Large" : "Medium"));
-};
 $("menu-bots").onclick = function () { openDrawer(false); startBotGame(); };
 $("menu-howto").onclick = function () {
   openDrawer(false);
@@ -1803,25 +1775,6 @@ $("invite-decline").onclick = function () {
   }
 };
 
-/* ---------- bot picker ---------- */
-(function () {
-  var row = $("bot-count-row");
-  var html = "";
-  for (var n = 1; n <= 7; n++) {
-    html += '<button class="small' + (n === botCount ? "" : " secondary") +
-      '" data-bots="' + n + '" style="flex:1">' + n + "</button>";
-  }
-  row.innerHTML = html;
-  row.querySelectorAll("[data-bots]").forEach(function (b) {
-    b.onclick = function () {
-      botCount = parseInt(b.getAttribute("data-bots"), 10);
-      row.querySelectorAll("[data-bots]").forEach(function (x) {
-        x.classList.toggle("secondary", x !== b);
-      });
-    };
-  });
-  $("start-bots").onclick = startBotGame;
-})();
 
 /* ---------- boot ---------- */
 if (OFFLINE) {
