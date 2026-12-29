@@ -284,8 +284,26 @@ var FIREBASE_CONFIG = {
   messagingSenderId: "858034018049",
   appId: "1:858034018049:web:dd3eeb4717fe724e736d00"
 };
-firebase.initializeApp(FIREBASE_CONFIG);
-var db = firebase.firestore();
+var OFFLINE = typeof firebase === "undefined";
+var db;
+if (OFFLINE) {
+  var stubDoc = { get: function () { return Promise.reject(new Error("offline")); },
+    set: function () { return Promise.reject(new Error("offline")); },
+    update: function () { return Promise.reject(new Error("offline")); },
+    delete: function () { return Promise.reject(new Error("offline")); },
+    onSnapshot: function () { return function () {}; },
+    collection: function () { return stubCol; } };
+  var stubCol = { doc: function () { return stubDoc; },
+    add: function () { return Promise.reject(new Error("offline")); },
+    get: function () { return Promise.reject(new Error("offline")); },
+    where: function () { return stubCol; },
+    onSnapshot: function () { return function () {}; } };
+  db = { collection: function () { return stubCol; },
+         runTransaction: function () { return Promise.reject(new Error("offline")); } };
+} else {
+  firebase.initializeApp(FIREBASE_CONFIG);
+  db = firebase.firestore();
+}
 var E = window.ThullaEngine;
 var SUIT_GLYPH = { S: "♠", H: "♥", D: "♦", C: "♣" };
 var SUIT_NAME = { S: "Hukam", H: "Paan", D: "Eent", C: "Chirya" };
@@ -308,7 +326,8 @@ function avatarPresenceHtml(name, photo, online) {
     '<span class="presence' + (online ? " on" : "") + '"></span></span>';
 }
 function avatarHtml(name, photo, big) {
-  if (photo) return '<img class="avatar' + (big ? " big" : "") + '" src="' + photo + '" alt="">';
+  if (photo && /^(data:image\/(png|jpeg|jpg|webp);base64,|https:\/\/)/.test(photo))
+    return '<img class="avatar' + (big ? " big" : "") + '" src="' + esc(photo) + '" alt="">';
   var initial = (name || "?").trim().charAt(0).toUpperCase() || "?";
   return '<span class="avatar' + (big ? " big" : "") + '">' + esc(initial) + "</span>";
 }
@@ -385,7 +404,7 @@ function heartbeat() {
     voice: (voiceOn && roomCode && !botMode) ? roomCode : ""
   }, { merge: true }).catch(function () {});
 }
-setInterval(heartbeat, 10000);
+setInterval(heartbeat, 30000);
 window.addEventListener("beforeunload", function () {
   if (me.name) db.collection("players").doc(me.id).set({ onlineAt: 0 }, { merge: true });
 });
@@ -503,8 +522,8 @@ function pollRoom() {
     if (JSON.stringify(fresh) !== JSON.stringify(room)) { room = fresh; renderRoom(); }
   }).catch(function () {});
 }
-setInterval(pollRoom, 3000);
-setInterval(pollLobbyData, 12000);
+setInterval(pollRoom, 8000);
+setInterval(pollLobbyData, 30000);
 document.addEventListener("visibilitychange", function () {
   if (!document.hidden) { heartbeat(); pollLobbyData(); pollRoom(); }
 });
@@ -546,47 +565,10 @@ function renderOnline() {
     offline.map(line).join("");
   el.innerHTML = html;
 }
-function lastSeenText(ts) {
-  if (!ts) return "offline";
-  var mins = Math.floor((Date.now() - ts) / 60000);
-  if (mins < 1) return "just now";
-  if (mins < 60) return mins + " min ago";
-  var hrs = Math.floor(mins / 60);
-  if (hrs < 24) return hrs + " hr ago";
-  return Math.floor(hrs / 24) + " day ago";
-}
-function pollRoom() {
-  if (!roomCode) return;
-  db.collection("rooms").doc(roomCode).get({ source: "server" }).then(function (doc) {
-    if (!doc.exists) return;
-    var fresh = doc.data();
-    if (room && room.game && fresh.game && fresh.game.version < room.game.version) return;
-    if (JSON.stringify(fresh) !== JSON.stringify(room)) { room = fresh; renderRoom(); }
-  }).catch(function () {});
-}
-setInterval(pollRoom, 3000);
-setInterval(pollLobbyData, 12000);
-document.addEventListener("visibilitychange", function () {
-  if (!document.hidden) { heartbeat(); pollLobbyData(); pollRoom(); }
-});
-window.addEventListener("focus", function () { heartbeat(); pollLobbyData(); pollRoom(); });
-window.addEventListener("pageshow", function () { heartbeat(); pollLobbyData(); pollRoom(); });
-window.thullaRefresh = function () { heartbeat(); pollLobbyData(); pollRoom(); };
-
-function renderOnline() {
-  var el = $("online-list");
-  if (!allPlayers.length) { el.innerHTML = '<div class="empty">No friend has joined yet. Share the app!</div>'; return; }
-  el.innerHTML = allPlayers.map(function (p) {
-    var badge = p.online ? (p.room ? "in a room" : "online") : lastSeenText(p.onlineAt);
-    return '<div class="player-line">' + avatarHtml(p.name, p.photo) +
-      '<span><span class="dot' + (p.online ? "" : " off") + '" style="display:inline-block;margin-right:5px"></span>' +
-      esc(p.name) + (p.username ? '<br><span class="uname">@' + esc(p.username) + "</span>" : "") +
-      '</span><span class="badge">' + badge + "</span></div>";
-  }).join("");
-}
 function cleanupStaleRoom(code, r) {
   var last = r.updatedAt || r.createdAt || 0;
-  if (code !== roomCode && Date.now() - last > 30 * 60 * 1000) {
+  var limit = r.status === "playing" ? 6 * 60 * 60 * 1000 : 2 * 60 * 60 * 1000;
+  if (code !== roomCode && last > 0 && Date.now() - last > limit) {
     db.collection("rooms").doc(code).delete().catch(function () {});
     return true;
   }
@@ -695,20 +677,25 @@ function renderJoinRequests() {
 function answerJoinRequest(reqId, accept) {
   var req = joinRequests.find(function (r) { return r.id === reqId; });
   if (!req) return;
-  db.collection("joinRequests").doc(reqId).update({ status: accept ? "accepted" : "declined" })
-    .catch(function () {});
-  if (!accept) { toast("Request declined"); return; }
+  if (!accept) {
+    db.collection("joinRequests").doc(reqId).update({ status: "declined" }).catch(function () {});
+    toast("Request declined"); return;
+  }
   var ref = db.collection("rooms").doc(roomCode);
   db.runTransaction(function (tx) {
     return tx.get(ref).then(function (doc) {
       if (!doc.exists) return;
       var r = doc.data(); var players = r.players || [];
       if (players.some(function (p) { return p.id === req.fromId; })) return;
+      if (r.status !== "lobby") throw new Error("Game already started");
       if (players.length >= 8) throw new Error("Room is full");
       players.push({ id: req.fromId, name: req.fromName, username: req.fromUsername || "", photo: req.fromPhoto || "" });
       tx.update(ref, { players: players, updatedAt: Date.now() });
     });
-  }).then(function () { toast(req.fromName + " joined the room"); pollRoom(); })
+  }).then(function () {
+    db.collection("joinRequests").doc(reqId).update({ status: "accepted" }).catch(function () {});
+    toast(req.fromName + " joined the room"); pollRoom();
+  })
     .catch(function (e) { toast(e.message || "Could not accept the request"); });
 }
 
@@ -1083,17 +1070,25 @@ function submitMove(pid, card) {
       if (!r.game || r.game.version !== expectedVersion) return; // someone moved first
       tx.update(ref, { game: game, status: status, updatedAt: Date.now() });
     });
-  }).catch(function () { toast("Move not saved — check internet"); });
+  }).catch(function () {
+    toast("Move not saved — resyncing");
+    db.collection("rooms").doc(roomCode).get({ source: "server" }).then(function (doc) {
+      if (doc.exists) { room = doc.data(); renderRoom(); }
+    }).catch(function () {});
+  });
 }
 
 var turnWatch = { key: "", since: 0 };
 setInterval(function () {
-  if (!room || room.status !== "playing" || !room.game || !isHost()) return;
+  if (!room || room.status !== "playing" || !room.game || spectating || botMode) return;
+  var present = (room.players || []).map(function (p) { return p.id; }).sort();
+  if (present[0] !== me.id) return; // one deterministic auto-player, host or not
   var g = room.game;
   if (g.status !== "playing") return;
   var key = roomCode + ":" + g.version + ":" + g.turn;
   if (turnWatch.key !== key) { turnWatch = { key: key, since: Date.now() }; return; }
-  if (Date.now() - turnWatch.since > 90000) {
+  var turnGone = !(room.players || []).some(function (p) { return p.id === g.players[g.turn].id; });
+  if (Date.now() - turnWatch.since > (turnGone ? 5000 : 90000)) {
     var turnPlayer = g.players[g.turn];
     var legal = E.legalCards(g, turnPlayer.id);
     if (legal.length) {
@@ -1240,7 +1235,7 @@ function connectToPeer(pid) {
   if (!voiceOn || pid === me.id) return;
   if (voicePeers[pid]) {
     var st = voicePeers[pid].pc.connectionState;
-    var stuck = st !== "connected" && Date.now() - voicePeers[pid].createdAt > 15000;
+    var stuck = st !== "connected" && Date.now() - voicePeers[pid].createdAt > 25000;
     if (st === "failed" || st === "closed" || st === "disconnected" || stuck) {
       try { voicePeers[pid].pc.close(); } catch (e) {}
       delete voicePeers[pid];
@@ -1257,6 +1252,15 @@ function connectToPeer(pid) {
 }
 function connectVoicePeers() {
   if (!voiceOn || !room) return;
+  Object.keys(voicePeers).forEach(function (pid) {
+    var found = allPlayers.find(function (x) { return x.id === pid; });
+    if (!found || found.voice !== roomCode) {
+      try { voicePeers[pid].pc.close(); } catch (e) {}
+      delete voicePeers[pid];
+      var a = document.getElementById("voice-audio-" + pid);
+      if (a) a.remove();
+    }
+  });
   (room.players || []).forEach(function (p) {
     if (p.id === me.id) return;
     var found = allPlayers.find(function (x) { return x.id === p.id; });
@@ -1292,12 +1296,18 @@ function handleSignal(sig) {
     else entry.pendingIce.push(cand);
   }
 }
+var voiceStarting = false;
 function startVoice() {
+  if (voiceOn || voiceStarting) return;
+  if (spectating) { toast("Spectators cannot join voice"); return; }
   if (botMode) { toast("Voice chat is not available in bot games"); return; }
+  voiceStarting = true;
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    voiceStarting = false;
     toast("Microphone is not supported on this device"); return;
   }
   navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+    voiceStarting = false;
     localStream = stream; voiceOn = true; micOn = true; speakerOn = true;
     watchSpeaking(me.id, stream); heartbeat();
     var onSignals = function (snap) {
@@ -1320,6 +1330,7 @@ function startVoice() {
     toast("🎙️ Voice connected");
     renderVoice();
   }).catch(function (e) {
+    voiceStarting = false;
     toast("Microphone unavailable (" + (e && e.name ? e.name : "error") + ") — please allow microphone permission, then tap Mic again");
   });
 }
@@ -1343,7 +1354,13 @@ function toggleVoice() { if (voiceOn) { stopVoice(); toast("Voice disconnected")
 /* ---------- wiring ---------- */
 function validUsername(u) { return /^[a-z0-9_]{3,16}$/.test(u); }
 function claimUsername(username, pin) {
-  return pinHash(pin).then(function (hash) {
+  var hashPromise = pin ? pinHash(pin)
+    : db.collection("usernames").doc(me.username).get({ source: "server" })
+        .then(function (d) {
+          if (!d.exists) throw new Error("Please enter a new password");
+          return d.data().pinHash;
+        });
+  return hashPromise.then(function (hash) {
     var ref = db.collection("usernames").doc(username);
     return db.runTransaction(function (tx) {
       return tx.get(ref).then(function (doc) {
@@ -1363,7 +1380,7 @@ $("setup-create").onclick = function () {
   var name = $("setup-name").value.trim();
   var username = $("setup-username").value.trim().toLowerCase();
   var pin = $("setup-pin").value.trim();
-  if (!name) { toast("Your name likho"); return; }
+  if (!name) { toast("Please enter your name"); return; }
   if (/^[A-Za-z0-9]{6}$/.test(name) && /[0-9]/.test(name)) {
     toast("That looks like a room code, not a name. Please enter your name."); return;
   }
@@ -1435,12 +1452,9 @@ $("settings-save").onclick = function () {
     show("home"); toast("Settings saved");
   };
   if (username !== oldUsername || pin) {
-    claimUsername(username, pin || "thulla1234").then(function () {
+    claimUsername(username, pin || null).then(function () {
       if (username !== oldUsername && oldUsername) {
         db.collection("usernames").doc(oldUsername).delete().catch(function () {});
-      }
-      if (!pin && username !== oldUsername) {
-        toast("Username changed. Your password was reset — please set a new one in Settings.");
       }
       apply();
     }).catch(function (e) { toast(e.message || "Could not save. Please try again."); });
@@ -1505,12 +1519,16 @@ $("invite-decline").onclick = function () {
 })();
 
 /* ---------- boot ---------- */
-if (me.username && me.name) { show("home"); heartbeat(); renderMyProfile(); }
+if (OFFLINE) {
+  if (!me.name) { me.name = "Player"; me.username = "offline"; }
+  show("home"); renderMyProfile();
+  toast("Offline mode — bot games available");
+} else if (me.username && me.name) { show("home"); heartbeat(); renderMyProfile(); }
 else {
   $("setup-name").value = me.name || "";
   show("setup");
 }
-listenLobbyData();
+if (!OFFLINE) listenLobbyData();
 var urlCode = new URLSearchParams(location.search).get("room");
 if (urlCode && me.username) joinRoom(urlCode);
 else if (me.username) {

@@ -34,6 +34,9 @@
 
   // players: [{id, name}] in seating order. Returns fresh game state.
   function startGame(players, rng) {
+    if (!players || players.length < 2 || players.length > 8) {
+      throw new Error("Thulla needs 2-8 players");
+    }
     var deck = shuffledDeck(rng);
     if (players.length === 2) {
       // 2-player mode: random 26 cards from the 52 (13 each), nobody knows
