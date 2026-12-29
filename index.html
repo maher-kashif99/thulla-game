@@ -1003,7 +1003,7 @@ function renderChat() {
 var emojiChatWired = false;
 function wireEmojiChat() {
   if (emojiChatWired) return; emojiChatWired = true;
-  var emojis = ["😂", "😎", "🔥", "👏", "😱", "🤔", "💪", "🎉"];
+  var emojis = ["😂", "😭", "😎", "🔥", "👏", "😱", "🤔", "💪", "🎉"];
   ["lobby", "game"].forEach(function (where) {
     var bar = $("emoji-bar-" + where);
     if (bar && !bar.children.length) {
