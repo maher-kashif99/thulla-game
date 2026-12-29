@@ -572,6 +572,9 @@ function recordBotResult(game) {
   else if (game.finishOrder[0] === me.id) { st.wins = (st.wins || 0) + 1; st.points = (st.points || 0) + 10; }
   else { st.points = (st.points || 0) + 5; }
   localStorage.setItem(statsKey(), JSON.stringify(st));
+  if (!botMode || true) {
+    db.collection("players").doc(me.id).set({ stats: st }, { merge: true }).catch(function () {});
+  }
   renderStats();
 }
 function applyPlayers(snap) {
