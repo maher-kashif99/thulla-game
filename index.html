@@ -1556,6 +1556,7 @@ function startVoice() {
   if (spectating) { toast("Spectators cannot join voice"); return; }
   if (botMode) { toast("Voice chat is not available in bot games"); return; }
   voiceStarting = true;
+  setTimeout(function () { voiceStarting = false; }, 10000);
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     voiceStarting = false;
     toast("Microphone is not supported on this device"); return;
@@ -1586,7 +1587,7 @@ function startVoice() {
     renderVoice();
   }).catch(function (e) {
     voiceStarting = false;
-    toast("🎤 Tap the Mic button to enable voice, and allow microphone permission");
+    toast("🎤 Voice could not start (" + (e && e.name ? e.name : "error") + "). Tap Mic again and allow microphone");
   });
 }
 function stopVoice() {
@@ -1896,35 +1897,6 @@ else if (me.username) {
   box.innerHTML = '<h2>👀 Live games</h2><div id="live-games-list" class="scroll-list"></div>';
   $("create-room").before(box);
   renderLiveGames();
-
-  /* 3. Tap selects a card, second tap (or button) throws it */
-  var oldRender = renderGame;
-  renderGame = function (game) {
-    oldRender(game);
-    var btn = $("throw-card");
-    var mine = game.players[game.turn];
-    var myTurn = !spectating && game.status === "playing" && mine && mine.id === me.id;
-    if (!myTurn || E.legalCards(game, me.id).indexOf(selectedCard) === -1) selectedCard = null;
-    function throwIt() {
-      var c = selectedCard;
-      if (!c) return;
-      if (Date.now() < thullaLockUntil) { toast("Wait for the Thulla sound to finish"); return; }
-      selectedCard = null; btn.classList.add("hidden");
-      soundSwipe(); submitMove(me.id, c);
-    }
-    btn.onclick = throwIt;
-    btn.classList.toggle("hidden", !selectedCard);
-    $("hand").querySelectorAll("[data-card]").forEach(function (el) {
-      var card = el.getAttribute("data-card");
-      el.firstChild.classList.toggle("selected", card === selectedCard);
-      el.onclick = function () {
-        if (!myTurn) { toast("Wait for your turn"); return; }
-        if (E.legalCards(game, me.id).indexOf(card) === -1) { toast("You must follow the suit"); return; }
-        if (card === selectedCard) { throwIt(); return; }
-        selectedCard = card; renderGame(game);
-      };
-    });
-  };
 
   /* 4. Starting a bot game while in an online room mixed the two games */
   var oldBots = startBotGame;
