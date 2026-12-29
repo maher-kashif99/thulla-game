@@ -697,7 +697,7 @@ function renderOnline() {
 function cleanupStaleRoom(code, r) {
   if (code !== roomCode && !(r.players || []).length) { db.collection("rooms").doc(code).delete().catch(function () {}); return true; }
   var last = r.updatedAt || r.createdAt || 0;
-  var limit = 30 * 60 * 1000; // stale after 30 minutes without activity
+  var limit = 10 * 60 * 1000; // stale after 10 minutes without activity
   if (code !== roomCode && last > 0 && Date.now() - last > limit) {
     db.collection("rooms").doc(code).delete().catch(function () {});
     return true;
