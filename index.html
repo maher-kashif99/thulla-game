@@ -154,6 +154,12 @@
       <h2>🎴 Open rooms</h2>
       <div id="rooms-list"><div class="empty">No open room right now. Create one!</div></div>
     </div>
+    <div class="card-box">
+      <h2>🤖 Play with Bots</h2>
+      <div class="empty" style="text-align:left">Dost online na hon to computer ke saath khelo. Kitne bots chahiye?</div>
+      <div class="row" id="bot-count-row" style="margin:10px 0"></div>
+      <button id="start-bots">Start Bot Game</button>
+    </div>
     <button id="create-room">Create Room</button>
     <div class="card-box">
       <h2>Join with invite code</h2>
@@ -307,6 +313,7 @@ if (!me.id) {
 var roomCode = null, room = null, roomUnsub = null;
 var onlinePlayers = [], allPlayers = [], openRooms = [], currentInvite = null;
 var invitedIds = {}; var requestedRooms = {}; var joinRequests = [];
+var botMode = false, botCount = 3, botTimer = null;
 
 function $(id) { return document.getElementById(id); }
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
@@ -613,6 +620,11 @@ function enterRoom() {
   }, function () { pollRoom(); });
 }
 function leaveRoom(removeMe) {
+  if (botMode) {
+    botMode = false; clearTimeout(botTimer);
+    roomCode = null; room = null; prevGameSnap = null;
+    heartbeat(); show("home"); return;
+  }
   var code = roomCode;
   if (roomUnsub) { roomUnsub(); roomUnsub = null; }
   roomCode = null; room = null; invitedIds = {}; prevGameSnap = null;
@@ -696,6 +708,7 @@ function startGameOld() {
     .catch(function () { toast("Could not start. Check internet."); });
 }
 function playAgain() {
+  if (botMode) { startBotGame(); return; }
   if (!isHost()) return;
   if (room.players.length < 2) { toast("Play again ke liye kam se kam 2 players chahiye"); return; }
   prevGameSnap = null;
@@ -821,6 +834,69 @@ function renderGame(game) {
   if (meP && meP.out) $("turn-banner").textContent = "✅ You are safe! Watching the game…";
 }
 
+
+/* ---------- bot mode (offline, vs computer) ---------- */
+var BOT_NAMES = ["Bot Ali", "Bot Sheru", "Bot Raja", "Bot Munna", "Bot Goga", "Bot Billa", "Bot Chotu"];
+function botChoose(game, pid) {
+  var legal = E.legalCards(game, pid);
+  if (legal.length === 1) return legal[0];
+  var byVal = legal.slice().sort(function (a, b) { return E.valueOf(a) - E.valueOf(b); });
+  if (!game.trick.length) {
+    // Leading: play lowest card of the suit we hold most of
+    var meP = game.players.find(function (p) { return p.id === pid; });
+    var counts = {};
+    meP.hand.forEach(function (c) { counts[E.suitOf(c)] = (counts[E.suitOf(c)] || 0) + 1; });
+    return byVal.slice().sort(function (a, b) {
+      var d = counts[E.suitOf(b)] - counts[E.suitOf(a)];
+      return d !== 0 ? d : E.valueOf(a) - E.valueOf(b);
+    })[0];
+  }
+  var led = E.suitOf(game.trick[0].card);
+  var follow = byVal.filter(function (c) { return E.suitOf(c) === led; });
+  if (!follow.length) {
+    // Thulla pad raha hai: sab se bara patta phenk do, bojh utar jayega
+    return byVal[byVal.length - 1];
+  }
+  var activeCount = game.players.filter(function (p) { return !p.out; }).length;
+  var isLast = game.trick.length === activeCount - 1;
+  var highest = Math.max.apply(null, game.trick.filter(function (t) {
+    return E.suitOf(t.card) === led;
+  }).map(function (t) { return E.valueOf(t.card); }));
+  if (isLast) {
+    // Aakhri banda: jeetne se bacho, highest se neeche ka sab se bara patta
+    var duck = follow.filter(function (c) { return E.valueOf(c) < highest; });
+    if (duck.length) return duck[duck.length - 1];
+    return follow[0];
+  }
+  // Beech mein: chhota patta chalao, baray bacha kar rakho
+  return follow[0];
+}
+function startBotGame() {
+  botMode = true;
+  var players = [{ id: me.id, name: me.name, username: me.username, photo: me.photo || "" }];
+  for (var i = 0; i < botCount; i++) {
+    players.push({ id: "bot" + (i + 1), name: BOT_NAMES[i], username: "", photo: "" });
+  }
+  roomCode = "BOTS";
+  room = { status: "playing", hostId: me.id, hostName: me.name,
+           players: players, game: E.startGame(players) };
+  prevGameSnap = null;
+  renderRoom();
+  scheduleBots();
+}
+function scheduleBots() {
+  if (!botMode || !room || !room.game || room.game.status !== "playing") return;
+  var turnPlayer = room.game.players[room.game.turn];
+  if (!turnPlayer || turnPlayer.id === me.id) return;
+  clearTimeout(botTimer);
+  botTimer = setTimeout(function () {
+    if (!botMode || !room || !room.game || room.game.status !== "playing") return;
+    var tp = room.game.players[room.game.turn];
+    if (tp.id === me.id) return;
+    submitMove(tp.id, botChoose(room.game, tp.id));
+  }, 1000);
+}
+
 function submitMove(pid, card) {
   if (!room || !room.game) return;
   var game = JSON.parse(JSON.stringify(room.game));
@@ -829,6 +905,7 @@ function submitMove(pid, card) {
   var status = game.status === "finished" ? "finished" : "playing";
   // Optimistic local render, then sync. Transaction guards against stale state.
   room.game = game; room.status = status; renderRoom();
+  if (botMode) { scheduleBots(); return; }
   var ref = db.collection("rooms").doc(roomCode);
   var expectedVersion = game.version - 1;
   db.runTransaction(function (tx) {
@@ -1012,6 +1089,26 @@ $("invite-decline").onclick = function () {
     currentInvite = null;
   }
 };
+
+/* ---------- bot picker ---------- */
+(function () {
+  var row = $("bot-count-row");
+  var html = "";
+  for (var n = 1; n <= 7; n++) {
+    html += '<button class="small' + (n === botCount ? "" : " secondary") +
+      '" data-bots="' + n + '" style="flex:1">' + n + "</button>";
+  }
+  row.innerHTML = html;
+  row.querySelectorAll("[data-bots]").forEach(function (b) {
+    b.onclick = function () {
+      botCount = parseInt(b.getAttribute("data-bots"), 10);
+      row.querySelectorAll("[data-bots]").forEach(function (x) {
+        x.classList.toggle("secondary", x !== b);
+      });
+    };
+  });
+  $("start-bots").onclick = startBotGame;
+})();
 
 /* ---------- boot ---------- */
 if (me.username && me.name) { show("home"); heartbeat(); renderMyProfile(); }
