@@ -167,6 +167,7 @@
   <button class="menu-item" id="menu-notify">🔔 Notifications</button>
   <button class="menu-item" id="menu-bots">🤖 Play with Bots</button>
   <button class="menu-item" id="menu-howto">📖 How to Play</button>
+  <button class="menu-item" id="menu-logout">🚪 Log Out</button>
   <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana</div>
 </aside>
 <div class="wrap">
@@ -233,6 +234,12 @@
     <div class="card-box">
       <h2>🎴 Open rooms</h2>
       <div id="rooms-list" class="scroll-list"><div class="empty">No open room right now. Create one!</div></div>
+    </div>
+    <div class="card-box">
+      <h2>🤖 Play with Bots</h2>
+      <div class="empty" style="text-align:left">No friends online? Play against the computer. How many bots?</div>
+      <div class="row" id="bot-count-row" style="margin:10px 0"></div>
+      <button id="start-bots">Start Bot Game</button>
     </div>
     <button id="create-room">Create Room</button>
     <div class="card-box">
@@ -309,6 +316,7 @@
       <button id="speaker-btn-game" class="secondary">🔊 Speaker On</button>
     </div>
     <div class="empty" id="voice-status-game"></div>
+    <div id="away-timer" class="hidden" style="background:#7a1f1f;border:1px solid #ffd54d;border-radius:12px;padding:10px;text-align:center;font-weight:800"></div>
 
     <div class="emoji-bar" id="emoji-bar-game"></div>
     <div class="card-box">
@@ -1297,24 +1305,38 @@ function submitMove(pid, card) {
 
 var turnWatch = { key: "", since: 0 };
 setInterval(function () {
-  if (!room || room.status !== "playing" || !room.game || spectating || botMode) return;
-  var present = (room.players || []).map(function (p) { return p.id; }).sort();
-  if (present[0] !== me.id) return; // one deterministic auto-player, host or not
-  var g = room.game;
-  if (g.status !== "playing") return;
-  var key = roomCode + ":" + g.version + ":" + g.turn;
-  if (turnWatch.key !== key) { turnWatch = { key: key, since: Date.now() }; return; }
-  var turnGone = !(room.players || []).some(function (p) { return p.id === g.players[g.turn].id; });
-  if (Date.now() - turnWatch.since > (turnGone ? 5000 : 90000)) {
-    var turnPlayer = g.players[g.turn];
-    var legal = E.legalCards(g, turnPlayer.id);
-    if (legal.length) {
-      toast(turnPlayer.name + " was away for 90 seconds — auto-played");
-      turnWatch = { key: "", since: 0 };
-      submitMove(turnPlayer.id, legal[Math.floor(Math.random() * legal.length)]);
-    }
+  var banner = $("away-timer");
+  if (!room || room.status !== "playing" || !room.game || spectating || botMode) {
+    if (banner) banner.classList.add("hidden"); return;
   }
-}, 5000);
+  var g = room.game;
+  if (g.status !== "playing") { if (banner) banner.classList.add("hidden"); return; }
+  var turnPlayer = g.players[g.turn];
+  var inRoom = (room.players || []).some(function (p) { return p.id === turnPlayer.id; });
+  var dir = playersDir[turnPlayer.id];
+  var offline = dir && (Date.now() - (dir.onlineAt || 0) > 45000);
+  var away = !inRoom || offline;
+  if (!away || turnPlayer.id === me.id) {
+    turnWatch = { key: "", since: 0 };
+    if (banner) banner.classList.add("hidden");
+    return;
+  }
+  var key = roomCode + ":" + g.version + ":" + g.turn;
+  if (turnWatch.key !== key) turnWatch = { key: key, since: Date.now() };
+  var left = Math.max(0, 35 - Math.floor((Date.now() - turnWatch.since) / 1000));
+  if (banner) {
+    banner.classList.remove("hidden");
+    banner.textContent = "⏳ " + turnPlayer.name + " is away — bot will play in " + left + "s";
+  }
+  if (left <= 0) {
+    var present = (room.players || []).map(function (p) { return p.id; }).sort();
+    if (present[0] !== me.id) return; // one deterministic bot player
+    turnWatch = { key: "", since: 0 };
+    if (banner) banner.classList.add("hidden");
+    toast("🤖 Bot played for " + turnPlayer.name);
+    submitMove(turnPlayer.id, botChoose(g, turnPlayer.id));
+  }
+}, 1000);
 function renderResult(game) {
   var rows = game.finishOrder.map(function (pid, i) {
     var p = game.players.find(function (x) { return x.id === pid; });
@@ -1751,6 +1773,16 @@ $("speaker-btn-game").onclick = toggleSpeaker;
 $("join-room").onclick = function () { joinRoom($("join-code").value); };
 $("start-game").onclick = startGame;
 $("play-again").onclick = playAgain;
+$("menu-logout").onclick = function () {
+  openDrawer(false);
+  if (roomCode) leaveRoom(true);
+  stopVoice();
+  ["thulla-id","thulla-name","thulla-username","thulla-photo","thulla-last-room"]
+    .forEach(function (k) { localStorage.removeItem(k); });
+  me = { id: "p" + Math.random().toString(36).slice(2, 10), name: "", username: "", photo: "" };
+  toast("Logged out");
+  show("setup");
+};
 $("leave-lobby").onclick = function () { leaveRoom(true); };
 $("refresh-lobby").onclick = function () { heartbeat(); pollLobbyData(); pollRoom(); toast("Refreshed"); };
 $("leave-game").onclick = function () { leaveRoom(true); };
@@ -1780,6 +1812,27 @@ $("invite-decline").onclick = function () {
   }
 };
 
+
+/* ---------- bot picker ---------- */
+(function () {
+  var row = $("bot-count-row");
+  if (!row) return;
+  var html = "";
+  for (var n = 1; n <= 7; n++) {
+    html += '<button class="small' + (n === botCount ? "" : " secondary") +
+      '" data-bots="' + n + '" style="flex:1">' + n + "</button>";
+  }
+  row.innerHTML = html;
+  row.querySelectorAll("[data-bots]").forEach(function (b) {
+    b.onclick = function () {
+      botCount = parseInt(b.getAttribute("data-bots"), 10);
+      row.querySelectorAll("[data-bots]").forEach(function (x) {
+        x.classList.toggle("secondary", x !== b);
+      });
+    };
+  });
+  $("start-bots").onclick = startBotGame;
+})();
 
 /* ---------- boot ---------- */
 if (OFFLINE) {
