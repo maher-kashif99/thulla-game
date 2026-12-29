@@ -945,7 +945,7 @@ function renderMyProfile() {
   if (!el) return;
   el.innerHTML = '<div class="player-line">' + avatarPresenceHtml(me.name, me.photo, true) +
     "<span><b>" + esc(me.name) + '</b> <span class="uname">@' + esc(me.username) + "</span>" +
-    '<br><span class="status-text on">🟢 Online</span></span>' +
+    '<br><span class="status-text on">🟢 Online</span> ' + (function(){ var sh = (typeof shopState === "function") ? shopState() : {}; var it = (typeof SHOP_ITEMS !== "undefined") ? SHOP_ITEMS.find(function(x){ return x.id === sh.equipped; }) : null; return it ? '<span class="badge">' + it.icon + " " + it.name + "</span>" : ""; })() + '</span>' +
     '<span class="badge">your ID</span></div>';
   renderStats();
 }
@@ -1973,7 +1973,7 @@ function renderShop() {
         st2.points -= it.price; localStorage.setItem(statsKey(), JSON.stringify(st2));
         shop2[it.id] = true; toast("Purchased: " + it.name + " 🎉");
       }
-      shop2.equipped = it.id; saveShop(shop2); renderStats(); renderShop(); applyShopStyle();
+      shop2.equipped = it.id; saveShop(shop2); renderStats(); renderShop(); applyShopStyle(); renderMyProfile(); toast("Applied: " + it.name + " ✓");
     };
   });
 }
