@@ -137,11 +137,11 @@
         <button id="tab-signin" class="secondary small" style="flex:1">Sign In</button>
       </div>
       <div id="register-box" style="margin-top:14px">
-        <input type="text" id="setup-name" placeholder="Apna naam (e.g. Kashif Ali)" maxlength="20">
+        <input type="text" id="setup-name" placeholder="Your name (e.g. Kashif Ali)" maxlength="20">
         <input type="text" id="setup-username" placeholder="Username (e.g. kashif99)" maxlength="16" autocapitalize="none">
-        <input type="password" id="setup-pin" placeholder="Password (kam se kam 4 harf/number)">
+        <input type="password" id="setup-pin" placeholder="Password (at least 4 characters)">
         <button id="setup-create">Register</button>
-        <div class="empty">Ek dafa register kar lo, phir is device par dobara sign in nahi maangega. Profile picture baad mein settings se laga sakte ho.</div>
+        <div class="empty">Register once and you will stay signed in on this device. You can add a profile picture later from Settings.</div>
       </div>
       <div id="login-box" class="hidden" style="margin-top:14px">
         <input type="text" id="login-username" placeholder="Username" maxlength="16" autocapitalize="none">
@@ -157,9 +157,9 @@
       <h2>⚙️ Profile Settings</h2>
       <div id="settings-avatar"></div>
       <input type="file" id="settings-photo" accept="image/*" style="margin-top:10px">
-      <input type="text" id="settings-name" placeholder="Apna naam" maxlength="20">
+      <input type="text" id="settings-name" placeholder="Your name" maxlength="20">
       <input type="text" id="settings-username" placeholder="Username / ID" maxlength="16" autocapitalize="none">
-      <input type="password" id="settings-pin" placeholder="Naya password (khaali chhodo agar wohi rakhna hai)">
+      <input type="password" id="settings-pin" placeholder="New password (leave empty to keep current)">
       <button id="settings-save">Save Settings</button>
       <button id="settings-back" class="secondary">Back</button>
     </div>
@@ -175,7 +175,7 @@
     </div>
     <div class="card-box">
       <h2>🔴 Live games</h2>
-      <div id="live-games-list"><div class="empty">Abhi koi game nahi chal rahi</div></div>
+      <div id="live-games-list"><div class="empty">No live games right now</div></div>
     </div>
     <div class="card-box">
       <h2>🎴 Open rooms</h2>
@@ -183,7 +183,7 @@
     </div>
     <div class="card-box">
       <h2>🤖 Play with Bots</h2>
-      <div class="empty" style="text-align:left">Dost online na hon to computer ke saath khelo. Kitne bots chahiye?</div>
+      <div class="empty" style="text-align:left">No friends online? Play against the computer. How many bots?</div>
       <div class="row" id="bot-count-row" style="margin:10px 0"></div>
       <button id="start-bots">Start Bot Game</button>
     </div>
@@ -220,7 +220,7 @@
     </div>
     <div class="voice-bar">
       <button id="mic-btn-lobby" class="secondary">🎤 Mic ON</button>
-      <button id="speaker-btn-lobby" class="secondary">🔊 Speaker ON</button>
+      <button id="speaker-btn-lobby" class="secondary">🔊 Speaker On</button>
     </div>
     <div class="empty" id="voice-status-lobby"></div>
     <button id="start-game">Start Game</button>
@@ -241,7 +241,7 @@
     <div class="hand" id="hand"></div>
     <div class="voice-bar" style="margin-top:16px">
       <button id="mic-btn-game" class="secondary">🎤 Mic ON</button>
-      <button id="speaker-btn-game" class="secondary">🔊 Speaker ON</button>
+      <button id="speaker-btn-game" class="secondary">🔊 Speaker On</button>
     </div>
     <div class="empty" id="voice-status-game"></div>
     <button id="leave-game" class="secondary">Leave game</button>
@@ -343,8 +343,8 @@ function wirePhotoInput(inputId, avatarBoxId) {
     readPhotoFile(file).then(function (dataUrl) {
       pendingPhoto = dataUrl;
       $(avatarBoxId).innerHTML = avatarHtml(me.name, dataUrl, true);
-      toast("Photo select ho gayi — Save dabao");
-    }).catch(function () { toast("Photo nahi parhi gayi, doosri try karo"); });
+      toast("Photo selected — tap Save");
+    }).catch(function () { toast("Could not read that photo. Please try another one."); });
   };
 }
 if (!me.id) {
@@ -425,11 +425,11 @@ function listenLobbyData() {
       var r = d.data();
       if (r.status === "accepted" && !roomCode && Date.now() - r.createdAt < 30 * 60 * 1000) {
         db.collection("joinRequests").doc(d.id).update({ status: "joined" }).catch(function () {});
-        toast("Host ne accept kar liya! Room join ho raha hai");
+        toast("The host accepted your request. Joining the room…");
         joinRoom(r.roomCode);
       } else if (r.status === "declined" && requestedRooms[r.roomCode]) {
         requestedRooms[r.roomCode] = false; renderRooms();
-        toast("Host ne request decline kar di");
+        toast("The host declined your request");
       }
     });
   }, function () {}));
@@ -525,12 +525,12 @@ function renderOnline() {
     '<div class="stat offline"><div class="num">' + offlineCount + '</div><div class="lbl">⚪ OFFLINE</div></div>' +
     "</div>";
   if (!allPlayers.length) {
-    el.innerHTML = '<div class="empty">Abhi sirf tum registered ho. Doston ko app bhejo!</div>';
+    el.innerHTML = '<div class="empty">You are the only registered player so far. Invite your friends!</div>';
     return;
   }
   function line(p) {
     var status = p.online
-      ? '<span class="status-text on">🟢 Online' + (p.room ? " — room mein hai" : "") + "</span>"
+      ? '<span class="status-text on">🟢 Online' + (p.room ? " — in a room" : "") + "</span>"
       : '<span class="status-text off">⚪ Offline — last seen ' + lastSeenText(p.onlineAt) + "</span>";
     return '<div class="player-line">' + avatarPresenceHtml(p.name, p.photo, p.online) +
       "<span>" + esc(p.name) +
@@ -614,13 +614,13 @@ function renderLiveGames() {
   var el = $("live-games-list");
   if (!el) return;
   if (!liveGames.length) {
-    el.innerHTML = '<div class="empty">Abhi koi game nahi chal rahi — tum pehli shuru karo!</div>';
+    el.innerHTML = '<div class="empty">No live games right now — start the first one!</div>';
     return;
   }
   el.innerHTML = '<div class="section-label">🔴 ' + liveGames.length +
-    (liveGames.length === 1 ? " game" : " games") + " chal rahi hain</div>" +
+    (liveGames.length === 1 ? " game" : " games") + " in progress</div>" +
     liveGames.map(function (g) {
-      return '<div class="player-line">🎴<span>' + esc(g.hostName) + " ki game" +
+      return '<div class="player-line">🎴<span>' + esc(g.hostName) + "'s game" +
         '<br><span class="uname">' + esc(g.names) + "</span></span>" +
         '<span class="badge">' + g.count + " players</span>" +
         '<button class="small" data-watch="' + g.code + '">👀 Watch</button></div>';
@@ -633,10 +633,10 @@ function watchGame(code) {
   spectating = true; roomCode = code;
   if (roomUnsub) roomUnsub();
   roomUnsub = db.collection("rooms").doc(code).onSnapshot(function (doc) {
-    if (!doc.exists) { toast("Game khatam ho gayi"); leaveRoom(false); return; }
+    if (!doc.exists) { toast("That game has ended"); leaveRoom(false); return; }
     room = doc.data(); renderRoom();
   }, function () { pollRoom(); });
-  toast("👀 Game dekh rahe ho — sirf watch mode hai");
+  toast("👀 Watch mode — you are only spectating");
 }
 function renderInviteList() {
   var el = $("invite-list");
@@ -671,8 +671,8 @@ function sendJoinRequest(code, hostId) {
     toHostId: hostId, fromId: me.id, fromName: me.name,
     fromUsername: me.username, fromPhoto: me.photo || "",
     roomCode: code, status: "pending", createdAt: Date.now()
-  }).then(function () { toast("Request bhej di — host ke accept ka wait karo"); })
-    .catch(function () { toast("Request nahi gayi, dobara try karo"); requestedRooms[code] = false; renderRooms(); });
+  }).then(function () { toast("Request sent — waiting for the host to accept"); })
+    .catch(function () { toast("Request failed. Please try again."); requestedRooms[code] = false; renderRooms(); });
 }
 function renderJoinRequests() {
   var box = $("requests-box"), el = $("requests-list");
@@ -697,19 +697,19 @@ function answerJoinRequest(reqId, accept) {
   if (!req) return;
   db.collection("joinRequests").doc(reqId).update({ status: accept ? "accepted" : "declined" })
     .catch(function () {});
-  if (!accept) { toast("Request decline kar di"); return; }
+  if (!accept) { toast("Request declined"); return; }
   var ref = db.collection("rooms").doc(roomCode);
   db.runTransaction(function (tx) {
     return tx.get(ref).then(function (doc) {
       if (!doc.exists) return;
       var r = doc.data(); var players = r.players || [];
       if (players.some(function (p) { return p.id === req.fromId; })) return;
-      if (players.length >= 8) throw new Error("Room full hai");
+      if (players.length >= 8) throw new Error("Room is full");
       players.push({ id: req.fromId, name: req.fromName, username: req.fromUsername || "", photo: req.fromPhoto || "" });
       tx.update(ref, { players: players, updatedAt: Date.now() });
     });
-  }).then(function () { toast(req.fromName + " room mein aa gaya"); pollRoom(); })
-    .catch(function (e) { toast(e.message || "Accept nahi hua"); });
+  }).then(function () { toast(req.fromName + " joined the room"); pollRoom(); })
+    .catch(function (e) { toast(e.message || "Could not accept the request"); });
 }
 
 /* ---------- rooms ---------- */
@@ -865,7 +865,7 @@ function startGame() {
 function playAgain() {
   if (botMode) { startBotGame(); return; }
   if (!isHost()) return;
-  if (room.players.length < 2) { toast("Play again ke liye kam se kam 2 players chahiye"); return; }
+  if (room.players.length < 2) { toast("At least 2 players are needed to play again"); return; }
   prevGameSnap = null;
   var game = E.startGame(room.players);
   db.collection("rooms").doc(roomCode).update({ status: "playing", game: game, updatedAt: Date.now() })
@@ -968,7 +968,7 @@ function renderGame(game) {
   var trickEl = $("trick");
   trickEl.className = "trick" + (game.trick.length ? "" : " last");
   trickEl.innerHTML = shown.length ?
-    (game.trick.length ? "" : '<div class="trick-label" style="flex-basis:100%">Last haath:</div>') +
+    (game.trick.length ? "" : '<div class="trick-label" style="flex-basis:100%">Last trick:</div>') +
     shown.map(function (t, i) {
       var p = game.players.find(function (x) { return x.id === t.pid; });
       var thulla = E.suitOf(t.card) !== led ? "thulla" : "";
@@ -995,9 +995,9 @@ function renderGame(game) {
   if (meP && meP.out) $("turn-banner").textContent = "✅ You are safe! Watching the game…";
   if (spectating) {
     $("turn-banner").textContent = "👀 Watch mode — " +
-      (turnPlayer ? turnPlayer.name + " ki baari hai" : "");
+      (turnPlayer ? turnPlayer.name + "'s turn" : "");
     $("hand-count").textContent = "";
-    $("hand").innerHTML = '<div class="empty">Tum sirf game dekh rahe ho</div>';
+    $("hand").innerHTML = '<div class="empty">You are spectating this game</div>';
   }
 }
 
@@ -1021,7 +1021,7 @@ function botChoose(game, pid) {
   var led = E.suitOf(game.trick[0].card);
   var follow = byVal.filter(function (c) { return E.suitOf(c) === led; });
   if (!follow.length) {
-    // Thulla pad raha hai: sab se bara patta phenk do, bojh utar jayega
+    // Thulla incoming: dump the highest card to shed the burden
     return byVal[byVal.length - 1];
   }
   var activeCount = game.players.filter(function (p) { return !p.out; }).length;
@@ -1097,7 +1097,7 @@ setInterval(function () {
     var turnPlayer = g.players[g.turn];
     var legal = E.legalCards(g, turnPlayer.id);
     if (legal.length) {
-      toast(turnPlayer.name + " ki baari auto-play ho gayi (90 sec se gayab)");
+      toast(turnPlayer.name + " was away for 90 seconds — auto-played");
       turnWatch = { key: "", since: 0 };
       submitMove(turnPlayer.id, legal[Math.floor(Math.random() * legal.length)]);
     }
@@ -1143,9 +1143,9 @@ function renderVoice() {
     var spkBtn = $("speaker-btn-" + where);
     var statusEl = $("voice-status-" + where);
     if (!micBtn) return;
-    micBtn.textContent = !voiceOn ? "🎤 Mic join karo" : (micOn ? "🎤 Mic ON" : "🔇 Mic OFF");
+    micBtn.textContent = !voiceOn ? "🎤 Join Mic" : (micOn ? "🎤 Mic ON" : "🔇 Mic OFF");
     micBtn.classList.toggle("off", voiceOn && !micOn);
-    spkBtn.textContent = speakerOn ? "🔊 Speaker ON" : "🔈 Speaker OFF";
+    spkBtn.textContent = speakerOn ? "🔊 Speaker On" : "🔈 Speaker OFF";
     spkBtn.classList.toggle("off", !speakerOn);
     if (!statusEl) return;
     if (!room || botMode) { statusEl.innerHTML = ""; return; }
@@ -1155,13 +1155,13 @@ function renderVoice() {
       return found && found.voice === roomCode;
     });
     if (!inVoice.length) {
-      statusEl.innerHTML = '<div class="empty">Voice mein abhi koi nahi — pehle tum join karo</div>';
+      statusEl.innerHTML = '<div class="empty">No one is in voice yet</div>';
       return;
     }
     statusEl.innerHTML = '<div class="voice-people">' + inVoice.map(function (p) {
       var speaking = speakingNow[p.id];
       return '<span class="voice-chip' + (speaking ? " speaking" : "") + '">' +
-        (speaking ? "🗣️ " : "🎙️ ") + esc(p.name) + (p.id === me.id ? " (tum)" : "") + "</span>";
+        (speaking ? "🗣️ " : "🎙️ ") + esc(p.name) + (p.id === me.id ? " (you)" : "") + "</span>";
     }).join("") + "</div>";
   });
 }
@@ -1170,7 +1170,7 @@ function toggleMic() {
   if (!localStream) return;
   micOn = !micOn;
   localStream.getAudioTracks().forEach(function (t) { t.enabled = micOn; });
-  toast(micOn ? "🎤 Mic ON — ab dost sunenge" : "🔇 Mic OFF — dost nahi sun sakte");
+  toast(micOn ? "🎤 Microphone on" : "🔇 Microphone off");
   renderVoice();
 }
 function toggleSpeaker() {
@@ -1178,7 +1178,7 @@ function toggleSpeaker() {
   document.querySelectorAll("audio[id^='voice-audio-']").forEach(function (a) {
     a.muted = !speakerOn;
   });
-  toast(speakerOn ? "🔊 Speaker ON" : "🔈 Speaker OFF — doston ki awaz band");
+  toast(speakerOn ? "🔊 Speaker On" : "🔈 Speaker off");
   renderVoice();
 }
 function watchSpeaking(pid, stream) {
@@ -1293,9 +1293,9 @@ function handleSignal(sig) {
   }
 }
 function startVoice() {
-  if (botMode) { toast("Bot game mein voice nahi hoti"); return; }
+  if (botMode) { toast("Voice chat is not available in bot games"); return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    toast("Is device par mic support nahi hai"); return;
+    toast("Microphone is not supported on this device"); return;
   }
   navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
     localStream = stream; voiceOn = true; micOn = true; speakerOn = true;
@@ -1317,10 +1317,10 @@ function startVoice() {
         .then(onSignals).catch(function () {});
     }, 3000);
     connectVoicePeers();
-    toast("🎙️ Voice on! Ab bolo, dost sunenge");
+    toast("🎙️ Voice connected");
     renderVoice();
   }).catch(function (e) {
-    toast("Mic nahi khula (" + (e && e.name ? e.name : "error") + ") — permission Allow karo, phir dobara Voice join dabao");
+    toast("Microphone unavailable (" + (e && e.name ? e.name : "error") + ") — please allow microphone permission, then tap Mic again");
   });
 }
 function stopVoice() {
@@ -1338,7 +1338,7 @@ function stopVoice() {
   if (localStream) { localStream.getTracks().forEach(function (t) { t.stop(); }); localStream = null; }
   renderVoice();
 }
-function toggleVoice() { if (voiceOn) { stopVoice(); toast("Voice band ho gayi"); } else startVoice(); }
+function toggleVoice() { if (voiceOn) { stopVoice(); toast("Voice disconnected"); } else startVoice(); }
 
 /* ---------- wiring ---------- */
 function validUsername(u) { return /^[a-z0-9_]{3,16}$/.test(u); }
@@ -1348,7 +1348,7 @@ function claimUsername(username, pin) {
     return db.runTransaction(function (tx) {
       return tx.get(ref).then(function (doc) {
         if (doc.exists && doc.data().playerId !== me.id) {
-          throw new Error("Ye username pehle se liya hua hai, doosra choose karo");
+          throw new Error("That username is already taken. Please choose another.");
         }
         tx.set(ref, { playerId: me.id, pinHash: hash, createdAt: Date.now() });
       });
@@ -1357,25 +1357,25 @@ function claimUsername(username, pin) {
 }
 function finishSetup() {
   saveMe(); heartbeat(); listenLobbyData(); renderMyProfile(); show("home"); pollLobbyData();
-  toast("ID ban gayi: @" + me.username);
+  toast("Welcome! Your ID is @" + me.username);
 }
 $("setup-create").onclick = function () {
   var name = $("setup-name").value.trim();
   var username = $("setup-username").value.trim().toLowerCase();
   var pin = $("setup-pin").value.trim();
-  if (!name) { toast("Apna naam likho"); return; }
+  if (!name) { toast("Your name likho"); return; }
   if (/^[A-Za-z0-9]{6}$/.test(name) && /[0-9]/.test(name)) {
-    toast("Naam ki jagah room code lag raha hai — apna naam likho"); return;
+    toast("That looks like a room code, not a name. Please enter your name."); return;
   }
   if (!validUsername(username)) {
-    toast("Username 3-16 harf: sirf chhote harf, number ya _"); return;
+    toast("Username must be 3–16 characters: lowercase letters, numbers or _"); return;
   }
-  if (pin.length < 4) { toast("Password kam se kam 4 harf/number ka rakho"); return; }
+  if (pin.length < 4) { toast("Password must be at least 4 characters"); return; }
   me.name = name;
   if (pendingPhoto) me.photo = pendingPhoto;
   claimUsername(username, pin).then(function () {
     me.username = username; pendingPhoto = ""; finishSetup();
-  }).catch(function (e) { toast(e.message || "ID nahi bani, internet check karo"); });
+  }).catch(function (e) { toast(e.message || "Registration failed. Please check your connection."); });
 };
 $("tab-register").onclick = function () {
   $("register-box").classList.remove("hidden");
@@ -1393,13 +1393,13 @@ $("login-btn").onclick = function () {
   var username = $("login-username").value.trim().toLowerCase();
   var pin = $("login-pin").value.trim();
   if (!validUsername(username) || pin.length < 4) {
-    toast("Username aur password theek likho"); return;
+    toast("Please enter a valid username and password"); return;
   }
   pinHash(pin).then(function (hash) {
     return db.collection("usernames").doc(username).get({ source: "server" })
       .then(function (doc) {
-        if (!doc.exists) throw new Error("Ye ID mili nahi");
-        if (doc.data().pinHash !== hash) throw new Error("PIN galat hai");
+        if (!doc.exists) throw new Error("No account found with that username");
+        if (doc.data().pinHash !== hash) throw new Error("Incorrect password");
         me.id = doc.data().playerId; me.username = username;
         return db.collection("players").doc(me.id).get({ source: "server" });
       }).then(function (pdoc) {
@@ -1407,7 +1407,7 @@ $("login-btn").onclick = function () {
         me.name = p.name || username; me.photo = p.photo || "";
         finishSetup();
       });
-  }).catch(function (e) { toast(e.message || "Login nahi hua, internet check karo"); });
+  }).catch(function (e) { toast(e.message || "Sign-in failed. Please check your connection."); });
 };
 $("open-settings").onclick = function () {
   pendingPhoto = "";
@@ -1422,17 +1422,17 @@ $("settings-save").onclick = function () {
   var name = $("settings-name").value.trim();
   var username = $("settings-username").value.trim().toLowerCase();
   var pin = $("settings-pin").value.trim();
-  if (!name) { toast("Naam khaali nahi ho sakta"); return; }
+  if (!name) { toast("Name cannot be empty"); return; }
   if (!validUsername(username)) {
-    toast("Username 3-16 harf: sirf chhote harf, number ya _"); return;
+    toast("Username must be 3–16 characters: lowercase letters, numbers or _"); return;
   }
-  if (pin && pin.length < 4) { toast("Password kam se kam 4 harf/number ka rakho"); return; }
+  if (pin && pin.length < 4) { toast("Password must be at least 4 characters"); return; }
   var oldUsername = me.username;
   var apply = function () {
     me.name = name; me.username = username;
     if (pendingPhoto) me.photo = pendingPhoto;
     pendingPhoto = ""; saveMe(); heartbeat(); renderMyProfile();
-    show("home"); toast("Settings save ho gayin");
+    show("home"); toast("Settings saved");
   };
   if (username !== oldUsername || pin) {
     claimUsername(username, pin || "thulla1234").then(function () {
@@ -1440,10 +1440,10 @@ $("settings-save").onclick = function () {
         db.collection("usernames").doc(oldUsername).delete().catch(function () {});
       }
       if (!pin && username !== oldUsername) {
-        toast("Username change ho gaya — password reset ho gaya hai, settings se naya password set kar lo");
+        toast("Username changed. Your password was reset — please set a new one in Settings.");
       }
       apply();
-    }).catch(function (e) { toast(e.message || "Save nahi hua"); });
+    }).catch(function (e) { toast(e.message || "Could not save. Please try again."); });
   } else apply();
 };
 wirePhotoInput("settings-photo", "settings-avatar");
