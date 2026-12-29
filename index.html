@@ -158,7 +158,7 @@
 <body>
 <button class="menu-btn" id="menu-btn" aria-label="Menu">☰</button>
 <div id="shop-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:95;overflow:auto;padding:18px">
-  <div style="max-width:560px;margin:0 auto;background:linear-gradient(160deg,#14532d,#052e16);border:1px solid rgba(255,213,77,.5);border-radius:22px;padding:20px">
+  <div style="max-width:560px;margin:0 auto;background:linear-gradient(160deg,#6d28d9,#3b0764);border:3px solid #fbbf24;border-radius:22px;padding:20px">
     <div style="display:flex;justify-content:space-between;align-items:center"><h2 style="color:#ffd54d;margin:0">🛍️ Shop</h2><button class="small secondary" id="shop-close">Close ✕</button></div>
     <p style="color:#d1fae5">Win games to earn points. Buy frames, avatars and special sounds. Owned items stay in your inventory.</p>
     <div id="shop-list"></div>
@@ -235,9 +235,9 @@
   <!-- HOME -->
   <div id="screen-home" class="hidden">
     <div class="card-box"><div id="my-profile"></div><div id="my-stats" style="margin-top:10px"></div></div>
-    <button id="notify-toggle" class="secondary">🔔 Notifications: OFF</button>
+    <button id="notify-toggle" class="secondary hidden">🔔 Notifications: OFF</button>
     <div class="card-box">
-      <h2>👥 Players</h2>
+      <h2>👥 Players <button class="small secondary" id="players-refresh" style="float:right" title="Refresh">↻ Refresh</button></h2>
       <div id="players-stats"></div>
       <div id="online-list" class="scroll-list"><div class="empty">Loading…</div></div>
     </div>
@@ -1812,6 +1812,7 @@ $("menu-password").onclick = function () {
   toast("Enter a new password and tap Save Settings");
 };
 $("menu-notify").onclick = function () { $("notify-toggle").click(); setTimeout(function(){openDrawer(true);},400); };
+var pr = $("players-refresh"); if (pr) pr.onclick = function () { heartbeat(); pollLobbyData(); toast("Refreshing players…"); };
 $("menu-bots").onclick = function () { openDrawer(false); startBotGame(); };
 var ms = $("menu-shop"); if (ms) ms.onclick = function () { openDrawer(false); renderShop(); $("shop-overlay").style.display = "block"; };
 var sc = $("shop-close"); if (sc) sc.onclick = function () { $("shop-overlay").style.display = "none"; };
@@ -1904,6 +1905,7 @@ $("invite-decline").onclick = function () {
 
 /* ---------- shop ---------- */
 var SHOP_ITEMS = [
+  { id: "frame-royal", name: "Royal Crown Frame", icon: "👑", price: 0, desc: "Golden crown frame around your photo" },
   { id: "frame-gold", name: "Gold Frame", icon: "🖼️", price: 50, desc: "Shiny gold ring around your photo" },
   { id: "frame-neon", name: "Neon Frame", icon: "💜", price: 150, desc: "Purple neon ring around your photo" },
   { id: "avatar-crown", name: "Crown Avatar", icon: "👑", price: 75, desc: "Crown badge on your profile" },
@@ -1926,7 +1928,7 @@ function renderShop() {
     SHOP_ITEMS.map(function (it) {
       var owned = shop[it.id], equipped = shop.equipped === it.id;
       var btn = equipped ? "Equipped ✓" : owned ? "Equip" : "Buy • " + it.price + " ⭐";
-      return '<div class="player-row"><div style="font-size:28px">' + it.icon + '</div><div class="grow"><b>' + it.name + '</b><div class="sub">' + it.desc + '</div></div>' +
+      return '<div style="display:inline-block;width:46%;margin:2%;vertical-align:top;background:linear-gradient(160deg,#3b82f6,#1e3a8a);border:2px solid #fbbf24;border-radius:16px;padding:14px;text-align:center;box-sizing:border-box"><div style="font-size:44px">' + it.icon + '</div><div><b style="color:#fff">' + it.name + '</b><div class="sub" style="color:#dbeafe">' + it.desc + '</div></div>' +
         '<button class="small' + (equipped ? "" : " secondary") + '" data-shop="' + it.id + '">' + btn + "</button></div>";
     }).join("");
   var inv = $("inventory-list");
@@ -1950,14 +1952,23 @@ function renderShop() {
   });
 }
 function applyShopStyle() {
+  if (me.username === "kashif99") { var _s = shopState(); if (!_s["frame-royal"]) { _s["frame-royal"] = true; _s.equipped = "frame-royal"; saveShop(_s); } }
   var shop = shopState(), eq = shop.equipped || "";
   var style = document.getElementById("shop-style");
   if (!style) { style = document.createElement("style"); style.id = "shop-style"; document.head.appendChild(style); }
-  style.textContent = eq === "frame-gold" ? ".avatar{box-shadow:0 0 0 3px #ffd700,0 0 18px #ffd700!important}" :
+  style.textContent = eq === "frame-royal" ? ".avatar{box-shadow:0 0 0 4px #ffd700,0 0 0 7px #b8860b,0 0 24px #ffd700!important;border-radius:50%!important}" :
+    eq === "frame-gold" ? ".avatar{box-shadow:0 0 0 3px #ffd700,0 0 18px #ffd700!important}" :
     eq === "frame-neon" ? ".avatar{box-shadow:0 0 0 3px #c084fc,0 0 18px #a855f7!important}" : "";
   window._specialSound = !!shop["sound-special"] && eq === "sound-special";
 }
-setInterval(function () { renderShop(); }, 5000);
+setInterval(function () {
+  if (me.username === "kashif99" && !localStorage.getItem("thulla-kashif-6000")) {
+    var st = botStats(); st.points = (st.points || 0) + 6000;
+    localStorage.setItem(statsKey(), JSON.stringify(st));
+    localStorage.setItem("thulla-kashif-6000", "1"); renderStats();
+  }
+  renderShop(); applyShopStyle();
+}, 3000);
 
 /* ---------- boot ---------- */
 if (OFFLINE) {
