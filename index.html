@@ -1234,13 +1234,15 @@ var BOT_NAMES = ["Bot Ali", "Bot Sheru", "Bot Raja", "Bot Munna", "Bot Goga", "B
 function botChoose(game, pid) {
   var legal = E.legalCards(game, pid);
   if (legal.length === 1) return legal[0];
+  var meP = game.players.find(function (p) { return p.id === pid; });
   var byVal = legal.slice().sort(function (a, b) { return E.valueOf(a) - E.valueOf(b); });
+  var counts = {};
+  meP.hand.forEach(function (c) { counts[E.suitOf(c)] = (counts[E.suitOf(c)] || 0) + 1; });
   if (!game.trick.length) {
-    // Leading: play lowest card of the suit we hold most of
-    var meP = game.players.find(function (p) { return p.id === pid; });
-    var counts = {};
-    meP.hand.forEach(function (c) { counts[E.suitOf(c)] = (counts[E.suitOf(c)] || 0) + 1; });
-    return byVal.slice().sort(function (a, b) {
+    // Lead low from longest suit; avoid leading Ace/King early
+    var safe = byVal.filter(function (c) { return E.valueOf(c) <= 11; });
+    var pool = safe.length ? safe : byVal;
+    return pool.slice().sort(function (a, b) {
       var d = counts[E.suitOf(b)] - counts[E.suitOf(a)];
       return d !== 0 ? d : E.valueOf(a) - E.valueOf(b);
     })[0];
@@ -1248,22 +1250,18 @@ function botChoose(game, pid) {
   var led = E.suitOf(game.trick[0].card);
   var follow = byVal.filter(function (c) { return E.suitOf(c) === led; });
   if (!follow.length) {
-    // Thulla incoming: dump the highest card to shed the burden
-    return byVal[byVal.length - 1];
+    // Thulla: dump highest card of shortest suit to create a void
+    return byVal.slice().sort(function (a, b) {
+      var d = counts[E.suitOf(a)] - counts[E.suitOf(b)];
+      return d !== 0 ? d : E.valueOf(b) - E.valueOf(a);
+    })[0];
   }
-  var activeCount = game.players.filter(function (p) { return !p.out; }).length;
-  var isLast = game.trick.length === activeCount - 1;
   var highest = Math.max.apply(null, game.trick.filter(function (t) {
     return E.suitOf(t.card) === led;
   }).map(function (t) { return E.valueOf(t.card); }));
-  if (isLast) {
-    // Aakhri banda: jeetne se bacho, highest se neeche ka sab se bara patta
-    var duck = follow.filter(function (c) { return E.valueOf(c) < highest; });
-    if (duck.length) return duck[duck.length - 1];
-    return follow[0];
-  }
-  // Beech mein: chhota patta chalao, baray bacha kar rakho
-  return follow[0];
+  var duck = follow.filter(function (c) { return E.valueOf(c) < highest; });
+  if (duck.length) return duck[duck.length - 1]; // stay under, shed biggest safe card
+  return follow[0]; // must go over: smallest possible
 }
 function startBotGame() {
   botMode = true;
