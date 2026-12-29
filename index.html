@@ -1897,11 +1897,11 @@ $("invite-decline").onclick = function () {
 
 /* ---------- shop ---------- */
 var SHOP_ITEMS = [
-  { id: "frame-gold", name: "Gold Frame", icon: "🖼️", price: 200, desc: "Shiny gold ring around your photo" },
-  { id: "frame-neon", name: "Neon Frame", icon: "💜", price: 500, desc: "Purple neon ring around your photo" },
-  { id: "avatar-crown", name: "Crown Avatar", icon: "👑", price: 300, desc: "Crown badge on your profile" },
-  { id: "avatar-fire", name: "Fire Avatar", icon: "🔥", price: 800, desc: "Fire badge on your profile" },
-  { id: "sound-special", name: "Special Thulla Sound", icon: "🔊", price: 400, desc: "Funny special sound on every thulla" }
+  { id: "frame-gold", name: "Gold Frame", icon: "🖼️", price: 50, desc: "Shiny gold ring around your photo" },
+  { id: "frame-neon", name: "Neon Frame", icon: "💜", price: 150, desc: "Purple neon ring around your photo" },
+  { id: "avatar-crown", name: "Crown Avatar", icon: "👑", price: 75, desc: "Crown badge on your profile" },
+  { id: "avatar-fire", name: "Fire Avatar", icon: "🔥", price: 250, desc: "Fire badge on your profile" },
+  { id: "sound-special", name: "Special Thulla Sound", icon: "🔊", price: 100, desc: "Funny special sound on every thulla" }
 ];
 function shopKey() { return "thulla-shop-" + (me.username || "guest"); }
 function shopState() { try { return JSON.parse(localStorage.getItem(shopKey()) || "{}"); } catch (e) { return {}; } }
