@@ -1411,12 +1411,13 @@ function renderResult(game) {
 var voiceOn = false, micOn = true, speakerOn = true, localStream = null, voicePeers = {}, voiceSignalUnsub = null;
 var speakingNow = {}, analysers = {}, handledSignals = {};
 var ICE_SERVERS = [
-  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun.relay.metered.ca:80" },
+  { urls: "turn:global.relay.metered.ca:80", username: "0d6807a2baa5f6866d6aa722", credential: "xU9nd8/evwXIjw7I" },
+  { urls: "turn:global.relay.metered.ca:80?transport=tcp", username: "0d6807a2baa5f6866d6aa722", credential: "xU9nd8/evwXIjw7I" },
+  { urls: "turn:global.relay.metered.ca:443", username: "0d6807a2baa5f6866d6aa722", credential: "xU9nd8/evwXIjw7I" },
+  { urls: "turns:global.relay.metered.ca:443?transport=tcp", username: "0d6807a2baa5f6866d6aa722", credential: "xU9nd8/evwXIjw7I" },
   { urls: "stun:stun1.l.google.com:19302" },
-  { urls: "turn:openrelay.metered.ca:80", username: "openrelayproject", credential: "openrelayproject" },
-  { urls: "turn:openrelay.metered.ca:443", username: "openrelayproject", credential: "openrelayproject" },
-  { urls: "turn:openrelay.metered.ca:443?transport=tcp", username: "openrelayproject", credential: "openrelayproject" }
-];
+      ];
 function voiceSignalRef() {
   return db.collection("rooms").doc(roomCode).collection("voice");
 }
