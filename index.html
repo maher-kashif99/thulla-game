@@ -544,7 +544,7 @@ function listenLobbyData() {
   lobbyUnsubs.push(db.collection("invites").where("toId", "==", me.id).onSnapshot(function (snap) {
     snap.forEach(function (d) {
       var inv = d.data();
-      if (inv.status === "pending" && Date.now() - inv.createdAt < 5 * 60 * 1000 && !roomCode) {
+      if (inv.status === "pending" && !window._notifiedInvites) window._notifiedInvites = {}; if (inv.status === "pending" && !window._notifiedInvites[inv.id]) { window._notifiedInvites[inv.id] = true; notify("Thulla Game", (inv.fromName || "A friend") + " invited you to a room 🎴"); } if (inv.status === "pending" && Date.now() - inv.createdAt < 5 * 60 * 1000 && !roomCode) {
         currentInvite = { id: d.id, roomCode: inv.roomCode };
         $("invite-text").textContent = inv.fromName + " invited you to play Thulla!";
         $("invite-pop").classList.remove("hidden");
@@ -1812,7 +1812,7 @@ $("notify-toggle").onclick = function () {
   Notification.requestPermission().then(function (perm) {
     if (perm === "granted") {
       localStorage.setItem("thulla-notify", "on");
-      toast("Notifications on — you will know when friends come online");
+      toast("Notifications on — you will know when friends come online"); notify("Thulla Game", "Notifications are on 🔔");
     } else toast("Notification permission was not granted");
     renderNotifyToggle();
   });
