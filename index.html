@@ -247,7 +247,7 @@
       <input type="text" id="join-code" class="code" placeholder="CODE" maxlength="6">
       <button id="join-room" class="secondary">Join Room</button>
     </div>
-    <button id="open-settings" class="secondary">⚙️ Profile Settings</button>
+    <button id="open-settings" class="secondary hidden">⚙️ Profile Settings</button>
   </div>
 
   <!-- LOBBY -->
@@ -692,7 +692,7 @@ function renderOnline() {
 }
 function cleanupStaleRoom(code, r) {
   var last = r.updatedAt || r.createdAt || 0;
-  var limit = r.status === "playing" ? 6 * 60 * 60 * 1000 : 2 * 60 * 60 * 1000;
+  var limit = 30 * 60 * 1000; // stale after 30 minutes without activity
   if (code !== roomCode && last > 0 && Date.now() - last > limit) {
     db.collection("rooms").doc(code).delete().catch(function () {});
     return true;
