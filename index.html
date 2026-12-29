@@ -301,15 +301,9 @@
       <div class="trick" id="trick"></div>
     </div>
     <div class="turn-banner" id="turn-banner"></div>
-    <div class="hand-label"><span>🃏 Your cards (♠ Hukam · ♥ Paan · ♣ Chirya · ♦ Eent)</span><span id="hand-count"></span></div>
     <div class="hand" id="hand"></div>
     <div class="row">
       <button id="throw-card" class="hidden">Throw selected card</button>
-    </div>
-    <div class="row" style="margin-bottom:8px">
-      <button class="secondary small" data-cardsize="s">Cards S</button>
-      <button class="secondary small" data-cardsize="m">Cards M</button>
-      <button class="secondary small" data-cardsize="l">Cards L</button>
     </div>
     <div class="voice-bar" style="margin-top:16px">
       <button id="mic-btn-game" class="secondary">🎤 Mic ON</button>
@@ -1193,7 +1187,7 @@ function renderGame(game) {
 
   var meP = game.players[myIdx];
   var legal = myTurn ? E.legalCards(game, me.id) : [];
-  $("hand-count").textContent = meP ? meP.hand.length + " cards" : "";
+  ($("hand-count")||{}).textContent = meP ? meP.hand.length + " cards" : "";
   $("hand").innerHTML = meP ? meP.hand.map(function (card) {
     var cls = myTurn ? (legal.indexOf(card) !== -1 ? "legal" : "illegal") : "";
     return '<div data-card="' + card + '">' + cardHtml(card, cls + (card === selectedCard ? " selected" : "")) + "</div>";
@@ -1216,7 +1210,7 @@ function renderGame(game) {
   if (spectating) {
     $("turn-banner").textContent = "👀 Watch mode — " +
       (turnPlayer ? turnPlayer.name + "'s turn" : "");
-    $("hand-count").textContent = "";
+    ($("hand-count")||{}).textContent = "";
     $("hand").innerHTML = '<div class="empty">You are spectating this game</div>';
   }
 }
