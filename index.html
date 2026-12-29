@@ -239,7 +239,13 @@
       <h2>🤖 Play with Bots</h2>
       <div class="empty" style="text-align:left">No friends online? Play against the computer. How many bots?</div>
       <div class="row" id="bot-count-row" style="margin:10px 0"></div>
+      <div class="row" id="bot-level-row" style="margin:10px 0"></div>
       <button id="start-bots">Start Bot Game</button>
+    </div>
+        <div class="card-box">
+      <h2>🛍️ Shop</h2>
+      <div class="empty" style="text-align:left">Win games to earn points. Buy frames, avatars and special sounds.</div>
+      <div id="shop-list"></div>
     </div>
     <button id="create-room">Create Room</button>
     <div class="card-box">
@@ -569,8 +575,8 @@ function recordBotResult(game) {
   var st = botStats();
   st.games = (st.games || 0) + 1;
   if (game.bhabhi === me.id) { st.bhabhi = (st.bhabhi || 0) + 1; }
-  else if (game.finishOrder[0] === me.id) { st.wins = (st.wins || 0) + 1; st.points = (st.points || 0) + 10; }
-  else { st.points = (st.points || 0) + 5; }
+  else if (game.finishOrder[0] === me.id) { st.wins = (st.wins || 0) + 1; st.points = (st.points || 0) + 50; }
+  else { st.points = (st.points || 0) + 20; }
   localStorage.setItem(statsKey(), JSON.stringify(st));
   if (!botMode || true) {
     db.collection("players").doc(me.id).set({ stats: st }, { merge: true }).catch(function () {});
@@ -1231,7 +1237,11 @@ function renderGame(game) {
 
 /* ---------- bot mode (offline, vs computer) ---------- */
 var BOT_NAMES = ["Bot Ali", "Bot Sheru", "Bot Raja", "Bot Munna", "Bot Goga", "Bot Billa", "Bot Chotu"];
+window.botLevel = localStorage.getItem("thulla-bot-level") || "medium";
 function botChoose(game, pid) {
+  var legal0 = E.legalCards(game, pid);
+  if (window.botLevel === "easy" && Math.random() < 0.6) return legal0[Math.floor(Math.random() * legal0.length)];
+  if (window.botLevel === "medium" && Math.random() < 0.25) return legal0[Math.floor(Math.random() * legal0.length)];
   var legal = E.legalCards(game, pid);
   if (legal.length === 1) return legal[0];
   var meP = game.players.find(function (p) { return p.id === pid; });
@@ -1378,7 +1388,7 @@ function renderResult(game) {
   rows.push('<div class="result-line"><span>😄 ' + esc(b ? b.name : "") +
     '</span><span style="color:#ffd54d;font-weight:800">BHABHI</span></div>');
   $("result-list").innerHTML = rows.join("");
-  if (botMode) recordBotResult(game);
+  recordBotResult(game);
   $("play-again").classList.toggle("hidden", !isHost());
   $("result-wait").classList.toggle("hidden", isHost());
 }
@@ -1867,8 +1877,67 @@ $("invite-decline").onclick = function () {
       });
     };
   });
+  var lrow = $("bot-level-row");
+  if (lrow) {
+    var levels = [["easy", "Easy"], ["medium", "Medium"], ["hard", "Hard"]];
+    lrow.innerHTML = levels.map(function (l) {
+      return '<button class="small' + (window.botLevel === l[0] ? "" : " secondary") + '" data-level="' + l[0] + '" style="flex:1">' + l[1] + "</button>";
+    }).join("");
+    lrow.querySelectorAll("[data-level]").forEach(function (b) {
+      b.onclick = function () {
+        window.botLevel = b.getAttribute("data-level");
+        localStorage.setItem("thulla-bot-level", window.botLevel);
+        lrow.querySelectorAll("[data-level]").forEach(function (x) { x.classList.toggle("secondary", x !== b); });
+      };
+    });
+  }
   $("start-bots").onclick = startBotGame;
 })();
+
+
+/* ---------- shop ---------- */
+var SHOP_ITEMS = [
+  { id: "frame-gold", name: "Gold Frame", icon: "🖼️", price: 200, desc: "Shiny gold ring around your photo" },
+  { id: "frame-neon", name: "Neon Frame", icon: "💜", price: 500, desc: "Purple neon ring around your photo" },
+  { id: "avatar-crown", name: "Crown Avatar", icon: "👑", price: 300, desc: "Crown badge on your profile" },
+  { id: "avatar-fire", name: "Fire Avatar", icon: "🔥", price: 800, desc: "Fire badge on your profile" },
+  { id: "sound-special", name: "Special Thulla Sound", icon: "🔊", price: 400, desc: "Funny special sound on every thulla" }
+];
+function shopKey() { return "thulla-shop-" + (me.username || "guest"); }
+function shopState() { try { return JSON.parse(localStorage.getItem(shopKey()) || "{}"); } catch (e) { return {}; } }
+function saveShop(st) { localStorage.setItem(shopKey(), JSON.stringify(st)); }
+function renderShop() {
+  var el = $("shop-list"); if (!el) return;
+  var st = botStats(), shop = shopState();
+  el.innerHTML = '<div class="empty" style="text-align:left">Your points: <b>' + (st.points || 0) + '</b></div>' +
+    SHOP_ITEMS.map(function (it) {
+      var owned = shop[it.id], equipped = shop.equipped === it.id;
+      var btn = equipped ? "Equipped ✓" : owned ? "Equip" : "Buy • " + it.price + " ⭐";
+      return '<div class="player-row"><div style="font-size:28px">' + it.icon + '</div><div class="grow"><b>' + it.name + '</b><div class="sub">' + it.desc + '</div></div>' +
+        '<button class="small' + (equipped ? "" : " secondary") + '" data-shop="' + it.id + '">' + btn + "</button></div>";
+    }).join("");
+  el.querySelectorAll("[data-shop]").forEach(function (b) {
+    b.onclick = function () {
+      var it = SHOP_ITEMS.find(function (x) { return x.id === b.getAttribute("data-shop"); });
+      var shop2 = shopState(), st2 = botStats();
+      if (!shop2[it.id]) {
+        if ((st2.points || 0) < it.price) { toast("Not enough points. Win more games!"); return; }
+        st2.points -= it.price; localStorage.setItem(statsKey(), JSON.stringify(st2));
+        shop2[it.id] = true; toast("Purchased: " + it.name + " 🎉");
+      }
+      shop2.equipped = it.id; saveShop(shop2); renderStats(); renderShop(); applyShopStyle();
+    };
+  });
+}
+function applyShopStyle() {
+  var shop = shopState(), eq = shop.equipped || "";
+  var style = document.getElementById("shop-style");
+  if (!style) { style = document.createElement("style"); style.id = "shop-style"; document.head.appendChild(style); }
+  style.textContent = eq === "frame-gold" ? ".avatar{box-shadow:0 0 0 3px #ffd700,0 0 18px #ffd700!important}" :
+    eq === "frame-neon" ? ".avatar{box-shadow:0 0 0 3px #c084fc,0 0 18px #a855f7!important}" : "";
+  window._specialSound = !!shop["sound-special"] && eq === "sound-special";
+}
+setInterval(function () { renderShop(); }, 5000);
 
 /* ---------- boot ---------- */
 if (OFFLINE) {
