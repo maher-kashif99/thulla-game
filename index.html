@@ -576,6 +576,15 @@ function renderStats() {
 }
 function recordBotResult(game) {
   if (game._statsRecorded) return;
+  // Spectators and non-players must not earn points for someone else's game.
+  if (spectating || !game.players || !game.players.some(function (p) { return p.id === me.id; })) return;
+  // A fresh Firestore snapshot loses _statsRecorded, and pollRoom re-renders
+  // every 12s, so dedupe persistently per finished game or points farm up.
+  var recKey = "thulla-recorded-" + (roomCode || "") + "-" + game.version;
+  try {
+    if (localStorage.getItem(recKey)) { game._statsRecorded = true; return; }
+    localStorage.setItem(recKey, "1");
+  } catch (e) {}
   game._statsRecorded = true;
   var st = botStats();
   st.games = (st.games || 0) + 1;
@@ -706,10 +715,20 @@ function renderOnline() {
   el.innerHTML = html;
 }
 function cleanupStaleRoom(code, r) {
-  if (code !== roomCode && !(r.players || []).length) { db.collection("rooms").doc(code).delete().catch(function () {}); return true; }
+  if (code === roomCode) return false;
+  if (!(r.players || []).length) { db.collection("rooms").doc(code).delete().catch(function () {}); return true; }
+  // Never delete a room someone is still sitting in: chat/voice do not
+  // always bump updatedAt, so a waiting room looked "stale" after 10 min
+  // and any lobby visitor deleted it from under its players.
+  var dir = window.playersDir || {};
+  var someonePresent = (r.players || []).some(function (p) {
+    var info = dir[p.id];
+    return info && info.room === code && Date.now() - (info.onlineAt || 0) < 2 * 60 * 1000;
+  });
+  if (someonePresent) return false;
   var last = r.updatedAt || r.createdAt || 0;
-  var limit = 10 * 60 * 1000; // stale after 10 minutes without activity
-  if (code !== roomCode && last > 0 && Date.now() - last > limit) {
+  var limit = 30 * 60 * 1000; // stale after 30 minutes without activity
+  if (last > 0 && Date.now() - last > limit) {
     db.collection("rooms").doc(code).delete().catch(function () {});
     return true;
   }
@@ -961,7 +980,7 @@ function sendEmoji(emoji) {
   showFloatEmoji(emoji, me.name);
   if (botMode || !roomCode) return;
   db.collection("rooms").doc(roomCode)
-    .update({ emoji: { from: me.id, name: me.name, emoji: emoji, at: Date.now() } })
+    .update({ emoji: { from: me.id, name: me.name, emoji: emoji, at: Date.now() }, updatedAt: Date.now() })
     .catch(function () {});
 }
 function sendChat(where) {
@@ -981,8 +1000,15 @@ function sendChat(where) {
     return;
   }
   if (!roomCode) return;
-  db.collection("rooms").doc(roomCode).update({
-    chat: firebase.firestore.FieldValue.arrayUnion(msg)
+  // Keep only the last 30 messages in the document: arrayUnion grew the
+  // room doc without limit, and chat must count as room activity.
+  var ref = db.collection("rooms").doc(roomCode);
+  db.runTransaction(function (tx) {
+    return tx.get(ref).then(function (doc) {
+      if (!doc.exists) return;
+      var chat = ((doc.data() || {}).chat || []).concat([msg]).slice(-30);
+      tx.update(ref, { chat: chat, updatedAt: Date.now() });
+    });
   }).catch(function () { toast("Message not sent — check internet"); });
 }
 var lastChatKey = "";
@@ -1174,9 +1200,11 @@ function gameSounds(game) {
       var wait = Math.max(0, (game.thullaAt || Date.now()) + 2000 - Date.now());
       thullaLockUntil = Date.now() + wait + 4900;
       var victimName = (game.event || "").replace("Thulla! ", "").split(" picks up")[0];
-      var isConsecutive = window._lastThullaVictim === victimName;
+      var isConsecutive = (game.consecutiveThulla || 0) >= 2 ||
+        (game.consecutiveThulla == null && window._lastThullaVictim === victimName);
       window._lastThullaVictim = victimName;
-      setTimeout(function () { if (isConsecutive) soundAmmi(); else soundThulla(); }, wait);
+      // Shop "Special Thulla Sound" equipped: special sound on every thulla.
+      setTimeout(function () { if (window._specialSound || isConsecutive) soundAmmi(); else soundThulla(); }, wait);
     }
     else if (snap.status === "finished") soundWin();
     else soundCardThrow();
@@ -1432,7 +1460,7 @@ function renderVoice() {
     var spkBtn = $("speaker-btn-" + where);
     var statusEl = $("voice-status-" + where);
     if (!micBtn) return;
-    micBtn.textContent = !voiceOn ? "🎤 Join Mic" : (micOn ? "🎤 Mic ON" : "🔇 Mic OFF");
+    micBtn.textContent = !voiceOn ? "🎤 Join Mic" : !localStream ? "🎤 Enable Mic" : (micOn ? "🎤 Mic ON" : "🔇 Mic OFF");
     micBtn.classList.toggle("off", voiceOn && !micOn);
     spkBtn.textContent = speakerOn ? "🔊 Speaker On" : "🔈 Speaker OFF";
     spkBtn.classList.toggle("off", !speakerOn);
@@ -1464,8 +1492,8 @@ function renderVoice() {
   });
 }
 function toggleMic() {
-  if (!voiceOn) { startVoice(); return; }
-  if (!localStream) return;
+  // Listen-only mode (mic denied / iOS gate) must be able to retry the mic.
+  if (!voiceOn || !localStream) { startVoice(); return; }
   micOn = !micOn;
   localStream.getAudioTracks().forEach(function (t) { t.enabled = micOn; });
   toast(micOn ? "🎤 Microphone on" : "🔇 Microphone off");
@@ -1605,7 +1633,9 @@ function handleSignal(sig) {
 }
 var voiceStarting = false;
 function startVoice() {
-  if (voiceOn || voiceStarting) return;
+  if (voiceStarting) return;
+  if (voiceOn && localStream) return;
+  if (voiceOn && !localStream) stopVoice(); // upgrade listen-only to mic
   if (spectating) { toast("Spectators cannot join voice"); return; }
   if (botMode) { toast("Voice chat is not available in bot games"); return; }
   voiceStarting = true;
@@ -1981,6 +2011,7 @@ function renderShop() {
 function applyShopStyle() {
   if (me.username === "kashif99") { var _s = shopState(); if (!_s["frame-royal"]) { _s["frame-royal"] = true; _s.equipped = "frame-royal"; saveShop(_s); } }
   var shop = shopState(), eq = shop.equipped || "";
+  if (eq && !shop[eq]) eq = ""; // equipped item must actually be owned
   var style = document.getElementById("shop-style");
   if (!style) { style = document.createElement("style"); style.id = "shop-style"; document.head.appendChild(style); }
   style.textContent = eq === "frame-royal" ? ".avatar{box-shadow:0 0 0 4px #ffd700,0 0 0 7px #b8860b,0 0 24px #ffd700!important;border-radius:50%!important}" :
@@ -1997,7 +2028,11 @@ setInterval(function () {
     localStorage.setItem(statsKey(), JSON.stringify(st));
     localStorage.setItem("thulla-kashif-6000", "1"); renderStats();
   }
-  renderShop(); applyShopStyle();
+  // Rebuilding the shop DOM every 3s interrupted scrolling/taps; only
+  // re-render while the shop overlay is actually open.
+  var overlay = $("shop-overlay");
+  if (overlay && overlay.style.display === "block") renderShop();
+  applyShopStyle();
 }, 3000);
 
 /* ---------- boot ---------- */
