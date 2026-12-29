@@ -1491,7 +1491,7 @@ function makePeer(pid) {
     }
     audio.srcObject = e.streams[0]; audio.muted = !speakerOn;
     watchSpeaking(pid, e.streams[0]);
-    var tryPlay = function () { audio.play().catch(function () {}); };
+    var tryPlay = function () { audio.play().catch(function (err) { window._playError = err && err.name; setTimeout(function(){ audio.play().catch(function(){}); }, 1000); }); };
     tryPlay(); setTimeout(tryPlay, 800); setTimeout(tryPlay, 2000);
   };
   pc.onconnectionstatechange = function () {
@@ -2016,6 +2016,8 @@ else if (me.username) {
   document.getElementById("sound-gate-btn").onclick = function () {
     try { ensureAudio(); } catch (e) {}
     try { var a = new Audio(THULLA_AUDIO); a.volume = 0.01; a.play().catch(function () {}); setTimeout(function(){ a.pause(); }, 300); } catch (e) {}
+    document.querySelectorAll("audio[id^='voice-audio-']").forEach(function (el) { el.play().catch(function () {}); });
+    window._iosAudioUnlocked = true;
     gate.classList.add("hidden");
     if (typeof startVoice === "function" && roomCode) startVoice();
     toast("Sound enabled. Join a room and tap Mic if voice does not start");
