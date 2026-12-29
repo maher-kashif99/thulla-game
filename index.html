@@ -15,16 +15,31 @@
     background: radial-gradient(ellipse at center, #11603a 0%, #0b3d24 55%, #062a18 100%);
     color:#fff; min-height:100vh; }
   .wrap { max-width:640px; margin:0 auto; padding:16px 14px 40px; }
-  h1 { font-size:26px; margin:6px 0 2px; text-align:center; color:#ffd54d; letter-spacing:.5px; }
+  h1 { font-size:30px; text-shadow:0 2px 12px rgba(255,213,77,.35); margin:6px 0 2px; text-align:center; color:#ffd54d; letter-spacing:.5px; }
   .sub { text-align:center; opacity:.85; font-size:13px; margin-bottom:14px; }
   .credit { text-align:center; font-size:12px; color:#ffd54d; opacity:.9; margin-top:18px; }
-  .card-box { background:rgba(0,0,0,.28); border:1px solid rgba(255,213,77,.35);
-    border-radius:16px; padding:16px; margin-bottom:14px; }
+  .card-box { background:linear-gradient(160deg,rgba(255,255,255,.07),rgba(0,0,0,.32));
+    border:1px solid rgba(255,213,77,.35); border-radius:18px; padding:16px; margin-bottom:14px;
+    box-shadow:0 8px 24px rgba(0,0,0,.35); }
+  .stats-row { display:flex; gap:8px; margin-bottom:12px; }
+  .stat { flex:1; text-align:center; background:rgba(0,0,0,.3); border-radius:14px;
+    padding:10px 4px; border:1px solid rgba(255,255,255,.08); }
+  .stat .num { font-size:22px; font-weight:800; color:#ffd54d; }
+  .stat .lbl { font-size:11px; opacity:.85; letter-spacing:.4px; }
+  .stat.online .num { color:#4ade80; } .stat.offline .num { color:#9ca3af; }
+  .section-label { font-size:12px; font-weight:800; letter-spacing:1px; opacity:.75;
+    margin:12px 0 4px; text-transform:uppercase; }
+  .avatar-wrap { position:relative; flex:none; display:inline-flex; }
+  .avatar-wrap .presence { position:absolute; right:-1px; bottom:-1px; width:12px; height:12px;
+    border-radius:50%; border:2px solid #0b3d24; background:#666; }
+  .avatar-wrap .presence.on { background:#4ade80; box-shadow:0 0 8px #4ade80; }
+  .status-text { font-size:12px; } .status-text.on { color:#4ade80; font-weight:700; }
+  .status-text.off { opacity:.65; }
   .card-box h2 { margin:0 0 10px; font-size:16px; color:#ffd54d; }
   input[type=text] { width:100%; padding:12px; border-radius:10px; border:1px solid #2e7d52;
     background:#08301c; color:#fff; font-size:16px; margin-bottom:10px; text-transform:none; }
   input.code { text-transform:uppercase; letter-spacing:3px; text-align:center; font-weight:700; }
-  button { width:100%; padding:13px; border:none; border-radius:12px; font-size:16px; font-weight:700;
+  button { width:100%; padding:13px; box-shadow:0 4px 14px rgba(0,0,0,.35); border:none; border-radius:12px; font-size:16px; font-weight:700;
     background:linear-gradient(180deg,#ffd54d,#f0b429); color:#3a2a00; cursor:pointer; margin-bottom:8px; }
   button:active { transform:scale(.98); }
   button.secondary { background:#14532d; color:#fff; border:1px solid #2e7d52; }
@@ -147,7 +162,8 @@
   <div id="screen-home" class="hidden">
     <div class="card-box"><div id="my-profile"></div></div>
     <div class="card-box">
-      <h2>👥 Friends</h2>
+      <h2>👥 Players</h2>
+      <div id="players-stats"></div>
       <div id="online-list"><div class="empty">Loading…</div></div>
     </div>
     <div class="card-box">
@@ -191,6 +207,8 @@
       <h2>Invite online friends</h2>
       <div id="invite-list"><div class="empty">No friend online right now</div></div>
     </div>
+    <button id="voice-btn-lobby" class="secondary">🎙️ Voice chat join karo</button>
+    <div class="empty" id="voice-status-lobby"></div>
     <button id="start-game">Start Game</button>
     <div class="empty" id="lobby-wait">Waiting for the host to start… (minimum 2 players)</div>
     <button id="refresh-lobby" class="secondary">🔄 Refresh</button>
@@ -207,7 +225,9 @@
     <div class="turn-banner" id="turn-banner"></div>
     <div class="hand-label"><span>🃏 Your cards</span><span id="hand-count"></span></div>
     <div class="hand" id="hand"></div>
-    <button id="leave-game" class="secondary" style="margin-top:16px">Leave game</button>
+    <button id="voice-btn-game" class="secondary" style="margin-top:16px">🎙️ Voice chat join karo</button>
+    <div class="empty" id="voice-status-game"></div>
+    <button id="leave-game" class="secondary">Leave game</button>
   </div>
 
   <!-- RESULT -->
@@ -265,6 +285,10 @@ function saveMe() {
   localStorage.setItem("thulla-username", me.username);
   if (me.photo) localStorage.setItem("thulla-photo", me.photo);
   else localStorage.removeItem("thulla-photo");
+}
+function avatarPresenceHtml(name, photo, online) {
+  return '<span class="avatar-wrap">' + avatarHtml(name, photo) +
+    '<span class="presence' + (online ? " on" : "") + '"></span></span>';
 }
 function avatarHtml(name, photo, big) {
   if (photo) return '<img class="avatar' + (big ? " big" : "") + '" src="' + photo + '" alt="">';
@@ -414,6 +438,83 @@ function applyPlayers(snap) {
     return b.onlineAt - a.onlineAt;
   });
   renderOnline(); renderInviteList();
+}
+function lastSeenText(ts) {
+  if (!ts) return "offline";
+  var mins = Math.floor((Date.now() - ts) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return mins + " min ago";
+  var hrs = Math.floor(mins / 60);
+  if (hrs < 24) return hrs + " hr ago";
+  return Math.floor(hrs / 24) + " day ago";
+}
+/* Polling fallback: guarantees fresh data even if the live listener stalls
+   (some phone WebViews drop the realtime connection). */
+function pollLobbyData() {
+  db.collection("players").get({ source: "server" }).then(applyPlayers).catch(function () {});
+  db.collection("rooms").get({ source: "server" }).then(function (snap) {
+    openRooms = [];
+    snap.forEach(function (d) {
+      var r = d.data();
+      if (cleanupStaleRoom(d.id, r)) return;
+      if (r.status === "lobby" && (r.players || []).length < 8) {
+        openRooms.push({ code: d.id, hostName: r.hostName, hostId: r.hostId, count: (r.players || []).length });
+      }
+    });
+    renderRooms();
+  }).catch(function () {});
+}
+function pollRoom() {
+  if (!roomCode) return;
+  db.collection("rooms").doc(roomCode).get({ source: "server" }).then(function (doc) {
+    if (!doc.exists) return;
+    var fresh = doc.data();
+    if (room && room.game && fresh.game && fresh.game.version < room.game.version) return;
+    if (JSON.stringify(fresh) !== JSON.stringify(room)) { room = fresh; renderRoom(); }
+  }).catch(function () {});
+}
+setInterval(pollRoom, 3000);
+setInterval(pollLobbyData, 12000);
+document.addEventListener("visibilitychange", function () {
+  if (!document.hidden) { heartbeat(); pollLobbyData(); pollRoom(); }
+});
+window.addEventListener("focus", function () { heartbeat(); pollLobbyData(); pollRoom(); });
+window.addEventListener("pageshow", function () { heartbeat(); pollLobbyData(); pollRoom(); });
+window.thullaRefresh = function () { heartbeat(); pollLobbyData(); pollRoom(); };
+
+function renderOnline() {
+  var el = $("online-list");
+  var statsEl = $("players-stats");
+  var registered = allPlayers.length + (me.username ? 1 : 0);
+  var onlineCount = onlinePlayers.length + (me.username ? 1 : 0);
+  var offlineCount = registered - onlineCount;
+  if (statsEl) statsEl.innerHTML =
+    '<div class="stats-row">' +
+    '<div class="stat"><div class="num">' + registered + '</div><div class="lbl">REGISTERED</div></div>' +
+    '<div class="stat online"><div class="num">' + onlineCount + '</div><div class="lbl">🟢 ONLINE</div></div>' +
+    '<div class="stat offline"><div class="num">' + offlineCount + '</div><div class="lbl">⚪ OFFLINE</div></div>' +
+    "</div>";
+  if (!allPlayers.length) {
+    el.innerHTML = '<div class="empty">Abhi sirf tum registered ho. Doston ko app bhejo!</div>';
+    return;
+  }
+  function line(p) {
+    var status = p.online
+      ? '<span class="status-text on">🟢 Online' + (p.room ? " — room mein hai" : "") + "</span>"
+      : '<span class="status-text off">⚪ Offline — last seen ' + lastSeenText(p.onlineAt) + "</span>";
+    return '<div class="player-line">' + avatarPresenceHtml(p.name, p.photo, p.online) +
+      "<span>" + esc(p.name) +
+      (p.username ? ' <span class="uname">@' + esc(p.username) + "</span>" : "") +
+      "<br>" + status + "</span></div>";
+  }
+  var online = allPlayers.filter(function (p) { return p.online; });
+  var offline = allPlayers.filter(function (p) { return !p.online; });
+  var html = "";
+  if (online.length) html += '<div class="section-label">🟢 Online now (' + online.length + ")</div>" +
+    online.map(line).join("");
+  if (offline.length) html += '<div class="section-label">⚪ Offline (' + offline.length + ")</div>" +
+    offline.map(line).join("");
+  el.innerHTML = html;
 }
 function lastSeenText(ts) {
   if (!ts) return "offline";
@@ -620,6 +721,7 @@ function enterRoom() {
   }, function () { pollRoom(); });
 }
 function leaveRoom(removeMe) {
+  stopVoice();
   if (botMode) {
     botMode = false; clearTimeout(botTimer);
     roomCode = null; room = null; prevGameSnap = null;
@@ -656,9 +758,10 @@ function playerInfo(pid, fallback) {
 function renderMyProfile() {
   var el = $("my-profile");
   if (!el) return;
-  el.innerHTML = '<div class="player-line">' + avatarHtml(me.name, me.photo) +
-    "<span><b>" + esc(me.name) + '</b><br><span class="uname">@' + esc(me.username) +
-    '</span></span><span class="badge">your ID</span></div>';
+  el.innerHTML = '<div class="player-line">' + avatarPresenceHtml(me.name, me.photo, true) +
+    "<span><b>" + esc(me.name) + '</b> <span class="uname">@' + esc(me.username) + "</span>" +
+    '<br><span class="status-text on">🟢 Online</span></span>' +
+    '<span class="badge">your ID</span></div>';
 }
 function renderRoom() {
   if (!room) return;
@@ -668,7 +771,8 @@ function renderRoom() {
     $("lobby-count").textContent = room.players.length;
     $("lobby-players").innerHTML = room.players.map(function (p) {
       var info = playerInfo(p.id, p);
-      return '<div class="player-line">' + avatarHtml(info.name, info.photo) +
+      var isOn = p.id === me.id || onlinePlayers.some(function (x) { return x.id === p.id; });
+      return '<div class="player-line">' + avatarPresenceHtml(info.name, info.photo, isOn) +
         "<span>" + esc(info.name) +
         (info.username ? '<br><span class="uname">@' + esc(info.username) + "</span>" : "") + "</span>" +
         (p.id === room.hostId ? '<span class="badge">host</span>' : "") +
@@ -679,11 +783,11 @@ function renderRoom() {
     $("start-game").textContent = room.players.length < 2
       ? "Start Game (need 1 more)" : "Start Game (" + room.players.length + " players)";
     $("lobby-wait").classList.toggle("hidden", isHost());
-    renderInviteList(); renderJoinRequests();
+    renderInviteList(); renderJoinRequests(); connectVoicePeers();
   } else if (room.status === "playing" && room.game) {
     if (!prevGameSnap) soundShuffle();
     gameSounds(room.game);
-    show("game"); renderGame(room.game);
+    show("game"); renderGame(room.game); connectVoicePeers();
   } else if (room.status === "finished" && room.game) {
     gameSounds(room.game);
     show("result"); renderResult(room.game);
@@ -797,7 +901,8 @@ function renderGame(game) {
     var cls = "opp" + (game.turn === i && game.status === "playing" ? " turn" : "") + (p.out ? " out" : "");
     var label = p.out ? "✅ Safe" : p.hand.length + " cards";
     var info = playerInfo(p.id, p);
-    return '<div class="' + cls + '">' + avatarHtml(info.name, info.photo) +
+    var isOn = onlinePlayers.some(function (x) { return x.id === p.id; });
+    return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn) +
       '<div class="nm">' + esc(p.name) + '</div><div class="ct">' + label + "</div></div>";
   }).join("");
 
@@ -950,6 +1055,135 @@ function renderResult(game) {
   $("result-wait").classList.toggle("hidden", isHost());
 }
 
+
+/* ---------- real-time voice chat (WebRTC, Firestore signaling) ---------- */
+var voiceOn = false, localStream = null, voicePeers = {}, voiceSignalUnsub = null;
+var ICE_SERVERS = [{ urls: "stun:stun.l.google.com:19302" },
+                   { urls: "stun:stun1.l.google.com:19302" }];
+function voiceSignalRef() {
+  return db.collection("rooms").doc(roomCode).collection("voice");
+}
+function sendSignal(to, type, data) {
+  if (!roomCode || botMode) return;
+  voiceSignalRef().add({ from: me.id, to: to, type: type, data: data, createdAt: Date.now() })
+    .catch(function () {});
+}
+function renderVoice() {
+  var label = voiceOn ? "🔇 Voice band karo (mute/leave)" : "🎙️ Voice chat join karo";
+  ["voice-btn-lobby", "voice-btn-game"].forEach(function (id) {
+    var b = $(id); if (b) b.textContent = label;
+  });
+  var connected = Object.keys(voicePeers).filter(function (pid) {
+    return voicePeers[pid].pc.connectionState === "connected";
+  }).length;
+  var status = voiceOn
+    ? (connected ? "🎙️ Voice on — " + connected + " dost connected" : "🎙️ Voice on — doston ke join ka wait…")
+    : "";
+  ["voice-status-lobby", "voice-status-game"].forEach(function (id) {
+    var el = $(id); if (el) el.textContent = status;
+  });
+}
+function makePeer(pid) {
+  if (voicePeers[pid]) return voicePeers[pid];
+  var pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+  var entry = { pc: pc, pendingIce: [], remoteSet: false };
+  voicePeers[pid] = entry;
+  if (localStream) localStream.getTracks().forEach(function (t) { pc.addTrack(t, localStream); });
+  pc.onicecandidate = function (e) {
+    if (e.candidate) sendSignal(pid, "ice", JSON.stringify(e.candidate));
+  };
+  pc.ontrack = function (e) {
+    var audio = document.getElementById("voice-audio-" + pid);
+    if (!audio) {
+      audio = document.createElement("audio");
+      audio.id = "voice-audio-" + pid; audio.autoplay = true; audio.playsInline = true;
+      document.body.appendChild(audio);
+    }
+    audio.srcObject = e.streams[0];
+    audio.play().catch(function () {});
+  };
+  pc.onconnectionstatechange = renderVoice;
+  return entry;
+}
+function connectToPeer(pid) {
+  if (!voiceOn || pid === me.id || voicePeers[pid]) return;
+  var entry = makePeer(pid);
+  if (me.id < pid) { // deterministic initiator avoids offer glare
+    entry.pc.createOffer().then(function (offer) {
+      return entry.pc.setLocalDescription(offer);
+    }).then(function () {
+      sendSignal(pid, "offer", JSON.stringify(entry.pc.localDescription));
+    }).catch(function () {});
+  }
+}
+function connectVoicePeers() {
+  if (!voiceOn || !room) return;
+  (room.players || []).forEach(function (p) { connectToPeer(p.id); });
+  renderVoice();
+}
+function handleSignal(sig) {
+  var pid = sig.from;
+  var entry = makePeer(pid);
+  if (sig.type === "offer") {
+    entry.pc.setRemoteDescription(new RTCSessionDescription(JSON.parse(sig.data)))
+      .then(function () {
+        entry.remoteSet = true;
+        entry.pendingIce.forEach(function (c) { entry.pc.addIceCandidate(c).catch(function () {}); });
+        entry.pendingIce = [];
+        return entry.pc.createAnswer();
+      }).then(function (answer) {
+        return entry.pc.setLocalDescription(answer);
+      }).then(function () {
+        sendSignal(pid, "answer", JSON.stringify(entry.pc.localDescription));
+      }).catch(function () {});
+  } else if (sig.type === "answer") {
+    entry.pc.setRemoteDescription(new RTCSessionDescription(JSON.parse(sig.data)))
+      .then(function () {
+        entry.remoteSet = true;
+        entry.pendingIce.forEach(function (c) { entry.pc.addIceCandidate(c).catch(function () {}); });
+        entry.pendingIce = [];
+      }).catch(function () {});
+  } else if (sig.type === "ice") {
+    var cand = new RTCIceCandidate(JSON.parse(sig.data));
+    if (entry.remoteSet) entry.pc.addIceCandidate(cand).catch(function () {});
+    else entry.pendingIce.push(cand);
+  }
+}
+function startVoice() {
+  if (botMode) { toast("Bot game mein voice nahi hoti"); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    toast("Is device par mic support nahi hai"); return;
+  }
+  navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+    localStream = stream; voiceOn = true;
+    voiceSignalUnsub = voiceSignalRef().where("to", "==", me.id)
+      .onSnapshot(function (snap) {
+        snap.docChanges().forEach(function (change) {
+          if (change.type !== "added") return;
+          var sig = change.doc.data();
+          if (Date.now() - (sig.createdAt || 0) < 60000) handleSignal(sig);
+          change.doc.ref.delete().catch(function () {});
+        });
+      }, function () {});
+    connectVoicePeers();
+    toast("🎙️ Voice on! Ab bolo, dost sunenge");
+    renderVoice();
+  }).catch(function () { toast("Mic ki permission nahi mili — allow karo"); });
+}
+function stopVoice() {
+  voiceOn = false;
+  if (voiceSignalUnsub) { voiceSignalUnsub(); voiceSignalUnsub = null; }
+  Object.keys(voicePeers).forEach(function (pid) {
+    try { voicePeers[pid].pc.close(); } catch (e) {}
+    var audio = document.getElementById("voice-audio-" + pid);
+    if (audio) audio.remove();
+  });
+  voicePeers = {};
+  if (localStream) { localStream.getTracks().forEach(function (t) { t.stop(); }); localStream = null; }
+  renderVoice();
+}
+function toggleVoice() { if (voiceOn) { stopVoice(); toast("Voice band ho gayi"); } else startVoice(); }
+
 /* ---------- wiring ---------- */
 function validUsername(u) { return /^[a-z0-9_]{3,16}$/.test(u); }
 function claimUsername(username, pin) {
@@ -1058,6 +1292,8 @@ $("settings-save").onclick = function () {
 };
 wirePhotoInput("settings-photo", "settings-avatar");
 $("create-room").onclick = createRoom;
+$("voice-btn-lobby").onclick = toggleVoice;
+$("voice-btn-game").onclick = toggleVoice;
 $("join-room").onclick = function () { joinRoom($("join-code").value); };
 $("start-game").onclick = startGame;
 $("play-again").onclick = playAgain;
