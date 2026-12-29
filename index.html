@@ -654,8 +654,15 @@ window.addEventListener("focus", function () { heartbeat(); pollLobbyData(); pol
 window.addEventListener("pageshow", function () { heartbeat(); pollLobbyData(); pollRoom(); });
 window.thullaRefresh = function () { heartbeat(); pollLobbyData(); pollRoom(); };
 
+var lastOnlineKey = "";
 function renderOnline() {
   if (!$("online-list")) return;
+  var key = Object.keys(playersDir).sort().map(function (id) {
+    var p = playersDir[id];
+    return id + ":" + (Date.now() - (p.onlineAt || 0) < 90000 ? 1 : 0);
+  }).join("|");
+  if (key === lastOnlineKey) return;
+  lastOnlineKey = key;
   var el = $("online-list");
   var statsEl = $("players-stats");
   var registered = allPlayers.length + (me.username ? 1 : 0);
@@ -1140,7 +1147,11 @@ function gameSounds(game) {
   if (!game) { prevGameSnap = null; return; }
   var snap = { version: game.version, trick: game.trick.length, status: game.status, event: game.event || "" };
   if (prevGameSnap && snap.version !== prevGameSnap.version) {
-    if (snap.event.indexOf("Thulla!") === 0) soundThulla();
+    if (snap.event.indexOf("Thulla!") === 0) {
+      var wait = Math.max(0, (game.thullaAt || Date.now()) + 2000 - Date.now());
+      thullaLockUntil = Date.now() + wait + 4900;
+      setTimeout(soundThulla, wait);
+    }
     else if (snap.status === "finished") soundWin();
     else soundCardThrow();
   }
@@ -1283,6 +1294,7 @@ function submitMove(pid, card) {
   try { E.playCard(game, pid, card); }
   catch (e) { toast("You must follow the suit if you have it"); return; }
   var status = game.status === "finished" ? "finished" : "playing";
+  if ((game.event || "").indexOf("Thulla!") === 0) game.thullaAt = Date.now();
   // Optimistic local render, then sync. Transaction guards against stale state.
   room.game = game; room.status = status; renderRoom();
   if (botMode) { scheduleBots(); return; }
