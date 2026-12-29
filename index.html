@@ -643,7 +643,7 @@ function pollRoom() {
     if (JSON.stringify(fresh) !== JSON.stringify(room)) { room = fresh; renderRoom(); }
   }).catch(function () {});
 }
-setInterval(pollRoom, 8000);
+setInterval(pollRoom, 12000);
 setInterval(pollLobbyData, 30000);
 document.addEventListener("visibilitychange", function () {
   if (!document.hidden) { heartbeat(); pollLobbyData(); pollRoom(); }
@@ -695,6 +695,7 @@ function renderOnline() {
   el.innerHTML = html;
 }
 function cleanupStaleRoom(code, r) {
+  if (code !== roomCode && !(r.players || []).length) { db.collection("rooms").doc(code).delete().catch(function () {}); return true; }
   var last = r.updatedAt || r.createdAt || 0;
   var limit = 30 * 60 * 1000; // stale after 30 minutes without activity
   if (code !== roomCode && last > 0 && Date.now() - last > limit) {
@@ -837,6 +838,7 @@ function makeCode() {
 }
 function createRoom() {
   if (busy.create) return; busy.create = true;
+  if (roomCode && !botMode) leaveRoom(true);
   $("create-room").disabled = true;
   invitedIds = {};
   var attempt = function () {
