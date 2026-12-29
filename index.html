@@ -967,8 +967,12 @@ function sendChat(where) {
     chat: firebase.firestore.FieldValue.arrayUnion(msg)
   }).catch(function () { toast("Message not sent — check internet"); });
 }
+var lastChatKey = "";
 function renderChat() {
   var msgs = (room && room.chat) || [];
+  var key = msgs.length + ":" + (msgs.length ? msgs[msgs.length - 1].at : 0);
+  if (key === lastChatKey) return;
+  lastChatKey = key;
   ["lobby", "game"].forEach(function (where) {
     var el = $("chat-list-" + where);
     if (!el) return;
@@ -978,7 +982,9 @@ function renderChat() {
     el.scrollTop = el.scrollHeight;
   });
 }
+var emojiChatWired = false;
 function wireEmojiChat() {
+  if (emojiChatWired) return; emojiChatWired = true;
   var emojis = ["😂", "😎", "🔥", "👏", "😱", "🤔", "💪", "🎉"];
   ["lobby", "game"].forEach(function (where) {
     var bar = $("emoji-bar-" + where);
@@ -1112,8 +1118,8 @@ function soundThulla() {
   tone(466, 466, 0.16, "sawtooth", 0.10, 0.36);
   tone(440, 300, 0.45, "sawtooth", 0.12, 0.54);
   try {
-    var u = new SpeechSynthesisUtterance("Thulla!");
-    u.rate = 0.85; u.pitch = 1.5; u.volume = 1;
+    var u = new SpeechSynthesisUtterance("Thulla! Thulla!");
+    u.rate = 0.8; u.pitch = 1.9; u.volume = 1;
     speechSynthesis.cancel(); speechSynthesis.speak(u);
   } catch (e) {}
 }
@@ -1174,16 +1180,12 @@ function renderGame(game) {
   }).join("") : "";
   $("hand").querySelectorAll("[data-card]").forEach(function (el) {
     el.onclick = function () {
-      var card = el.getAttribute("data-card");
-      if (selectedCard === card) { // second tap throws
-        selectedCard = null; soundSwipe(); submitMove(me.id, card); return;
-      }
-      selectedCard = card; soundSwipe(); renderGame(game);
+      soundSwipe(); submitMove(me.id, el.getAttribute("data-card"));
     };
   });
   var throwBtn = $("throw-card");
   if (throwBtn) {
-    throwBtn.classList.toggle("hidden", !(myTurn && selectedCard));
+    throwBtn.classList.add("hidden");
     throwBtn.onclick = function () {
       if (!selectedCard) return;
       var c = selectedCard; selectedCard = null;
@@ -1402,7 +1404,7 @@ function watchSpeaking(pid, stream) {
     analysers[pid] = analyser;
   } catch (e) {}
 }
-setInterval(function () { if (voiceOn) connectVoicePeers(); }, 5000);
+setInterval(function () { if (voiceOn) connectVoicePeers(); }, 8000);
 setInterval(function () {
   var changed = false;
   Object.keys(analysers).forEach(function (pid) {
@@ -1415,7 +1417,7 @@ setInterval(function () {
     if (!!speakingNow[pid] !== isSpeaking) { speakingNow[pid] = isSpeaking; changed = true; }
   });
   if (changed && voiceOn) renderVoice();
-}, 300);
+}, 500);
 function makePeer(pid) {
   if (voicePeers[pid]) return voicePeers[pid];
   var pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
@@ -1430,11 +1432,14 @@ function makePeer(pid) {
     if (!audio) {
       audio = document.createElement("audio");
       audio.id = "voice-audio-" + pid; audio.autoplay = true; audio.playsInline = true;
+      audio.setAttribute("playsinline", ""); audio.setAttribute("webkit-playsinline", "");
+      audio.volume = 1;
       document.body.appendChild(audio);
     }
     audio.srcObject = e.streams[0]; audio.muted = !speakerOn;
     watchSpeaking(pid, e.streams[0]);
-    audio.play().catch(function () {});
+    var tryPlay = function () { audio.play().catch(function () {}); };
+    tryPlay(); setTimeout(tryPlay, 800); setTimeout(tryPlay, 2000);
   };
   pc.onconnectionstatechange = function () {
     if (pc.connectionState === "failed" && me.id < pid) {
@@ -1523,7 +1528,8 @@ function startVoice() {
     voiceStarting = false;
     toast("Microphone is not supported on this device"); return;
   }
-  navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+  navigator.mediaDevices.getUserMedia({ audio: {
+    echoCancellation: true, noiseSuppression: true, autoGainControl: true } }).then(function (stream) {
     voiceStarting = false;
     localStream = stream; voiceOn = true; micOn = true; speakerOn = true;
     watchSpeaking(me.id, stream); heartbeat();
@@ -1548,7 +1554,7 @@ function startVoice() {
     renderVoice();
   }).catch(function (e) {
     voiceStarting = false;
-    toast("Microphone unavailable (" + (e && e.name ? e.name : "error") + ") — please allow microphone permission, then tap Mic again");
+    toast("🎤 Tap the Mic button to enable voice, and allow microphone permission");
   });
 }
 function stopVoice() {
