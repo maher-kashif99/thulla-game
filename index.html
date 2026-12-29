@@ -203,6 +203,7 @@
         <input type="text" id="login-username" placeholder="Username" maxlength="16" autocapitalize="none">
         <input type="password" id="login-pin" placeholder="Password">
         <button id="login-btn">Sign In</button>
+        <div class="empty">Forgot your password? Contact the game admin to reset it.</div>
       </div>
     </div>
   </div>
@@ -1614,7 +1615,8 @@ $("setup-create").onclick = function () {
   me.name = name;
   if (pendingPhoto) me.photo = pendingPhoto;
   claimUsername(username, pin).then(function () {
-    me.username = username; pendingPhoto = ""; finishSetup();
+    me.username = username; pendingPhoto = "";
+finishSetup();
   }).catch(function (e) { toast(e.message || "Registration failed. Please check your connection."); });
 };
 $("tab-register").onclick = function () {
