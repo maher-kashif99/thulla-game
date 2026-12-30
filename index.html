@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="10.6";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="10.7";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -186,7 +186,7 @@
     <h3 style="color:#ffd54d;margin:12px 0 6px">♠ Thulla (Bhabhi)</h3>
     <p style="line-height:1.55;margin:0">Ace of Spades leads the first trick. Follow the led suit if you can. If you cannot follow suit, that is <b>Thulla</b> — the trick ends and the highest card of the led suit picks up all the cards. Clean tricks go to waste. Empty your hand to get safe. The last player holding cards is <b>Bhabhi</b>!</p>
     <h3 style="color:#ffd54d;margin:16px 0 6px">🃏 Bluff</h3>
-    <p style="line-height:1.55;margin:0">2–8 players. The host chooses 1 deck (52 cards) or 2 decks (104 cards). Play 1–4 cards face down and claim a rank (for example, “two Kings”). Turns go in order; the next player may play the same claim, pass, or <b>Challenge (Show)</b>. If the bluff is caught, the bluffer picks up the pile and the challenger starts the next round. If the claim was honest, the challenger picks up the pile and the thrower starts again. Empty hands are ranked safe one by one until one player remains last.</p>
+    <p style="line-height:1.55;margin:0">2–8 players. The host chooses 1 deck (52 cards) or 2 decks (104 cards). Play 1–4 cards face down and claim a rank (for example, “two Kings”). Turns go in order; the next player may play the same claim, pass, or <b>Challenge (Show)</b>. If the bluff is caught, the bluffer picks up the pile and the challenger starts the next round. If the claim was honest, the challenger picks up the pile and the thrower starts again. If everyone plays and the turn returns to the player who started the claim, that player may Show or Pass; on Pass the pile is discarded and that same player leads a new claim. Empty hands are ranked safe one by one until one player remains last.</p>
     <div style="text-align:center;margin-top:18px"><button id="howto-ok" style="width:auto;padding:11px 30px">Got it!</button></div>
   </div>
 </div>
@@ -440,7 +440,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=10.6"></script>
+<script src="game-engine.js?v=10.7"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -495,7 +495,7 @@ if (E) {
     deck.forEach(function (card, i) { ps[i % ps.length].hand.push(card); });
     ps.forEach(function (p) { p.hand = E.sortHand(p.hand); });
     return { type: "bluff", decks: decks, status: "playing", players: ps, pile: [], lastPlay: null,
-      claimRank: null, passes: 0, pendingWin: null, winner: null, bhabhi: null, revealed: null,
+      claimRank: null, claimLeader: null, claimPlayed: [], passes: 0, pendingWin: null, winner: null, bhabhi: null, revealed: null,
       finishOrder: [], trick: [], lastTrick: [], turn: 0, version: Date.now(),
       event: ps[0].name + " starts Bluff — claim a rank and play 1-4 cards face down" };
   };
@@ -553,6 +553,11 @@ if (E) {
     player.hand = handCopy;
     state.pile = state.pile.concat(cards);
     state.lastPlay = { pid: pid, cards: cards.slice(), claimRank: claimRank, count: cards.length };
+    if (!state.claimRank) { state.claimLeader = pid; state.claimPlayed = [pid]; }
+    else {
+      if (!Array.isArray(state.claimPlayed)) state.claimPlayed = [];
+      if (state.claimPlayed.indexOf(pid) === -1) state.claimPlayed.push(pid);
+    }
     state.claimRank = claimRank; state.passes = 0; state.revealed = null;
     state.pendingWin = player.hand.length === 0 ? pid : null;
     state.version += 1;
@@ -575,7 +580,7 @@ if (E) {
       claimRank: lp.claimRank, honest: honest, pickerName: picker.name, pileCount: pileCount };
     state.event = (honest ? "Honest! ✅ " : "Bluff caught! 🚨 ") + bluffer.name + " claimed " + lp.claimRank +
       " — shown: " + lp.cards.join(", ") + ". " + picker.name + " picks up " + pileCount + (pileCount === 1 ? " card" : " cards");
-    state.pile = []; state.lastPlay = null; state.claimRank = null; state.passes = 0; state.pendingWin = null;
+    state.pile = []; state.lastPlay = null; state.claimRank = null; state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.pendingWin = null;
     state.version += 1;
     // Honest empty-hand bluffer is safe; game continues until one remains.
     if (honest && bluffer.hand.length === 0 && bluffMarkSafe(state, bluffer)) return state;
@@ -593,12 +598,26 @@ if (E) {
     if (state.status !== "playing" || idx !== state.turn) throw new Error("Not your turn");
     if (!state.lastPlay) throw new Error("You must play first");
     if (bluffConfirmPending(state, idx)) { state.version += 1; return state; }
+    // Full cycle: everyone played this claim and turn is back to the leader.
+    // Leader passing (no Show) discards the pile and the leader leads a new
+    // claim/rank himself; turn does NOT move to the last player.
+    var activeNow = bluffActive(state);
+    var playedAll = Array.isArray(state.claimPlayed) && activeNow.length > 1 &&
+      activeNow.every(function (p) { return state.claimPlayed.indexOf(p.id) !== -1; });
+    if (state.claimLeader === pid && playedAll && state.lastPlay.pid !== pid) {
+      state.pile = []; state.lastPlay = null; state.claimRank = null;
+      state.claimLeader = null; state.claimPlayed = []; state.passes = 0;
+      state.version += 1;
+      state.event = state.players[idx].name + " passed — pile discarded. " + state.players[idx].name + " leads a new claim";
+      state.turn = idx;
+      return state;
+    }
     state.passes += 1; state.version += 1;
     var active = bluffActive(state).length;
     if (state.passes >= Math.max(1, active - 1)) {
       var leaderId = state.lastPlay.pid;
       var leaderP = state.players.find(function (p) { return p.id === leaderId; });
-      state.pile = []; state.lastPlay = null; state.claimRank = null; state.passes = 0;
+      state.pile = []; state.lastPlay = null; state.claimRank = null; state.claimLeader = null; state.claimPlayed = []; state.passes = 0;
       if (leaderP && leaderP.hand.length === 0) {
         state.pendingWin = null;
         if (bluffMarkSafe(state, leaderP)) return state;

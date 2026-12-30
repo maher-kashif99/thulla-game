@@ -204,7 +204,7 @@
     deck.forEach(function (card, i) { ps[i % ps.length].hand.push(card); });
     ps.forEach(function (p) { p.hand = sortHand(p.hand); });
     return { type: "bluff", decks: decks, status: "playing", players: ps, pile: [], lastPlay: null,
-      claimRank: null, passes: 0, pendingWin: null, winner: null, bhabhi: null, revealed: null,
+      claimRank: null, claimLeader: null, claimPlayed: [], passes: 0, pendingWin: null, winner: null, bhabhi: null, revealed: null,
       finishOrder: [], trick: [], lastTrick: [], turn: 0, version: Date.now(),
       event: ps[0].name + " starts Bluff — claim a rank and play 1-4 cards face down" };
   }
@@ -262,6 +262,11 @@
     player.hand = handCopy;
     state.pile = state.pile.concat(cards);
     state.lastPlay = { pid: pid, cards: cards.slice(), claimRank: claimRank, count: cards.length };
+    if (!state.claimRank) { state.claimLeader = pid; state.claimPlayed = [pid]; }
+    else {
+      if (!Array.isArray(state.claimPlayed)) state.claimPlayed = [];
+      if (state.claimPlayed.indexOf(pid) === -1) state.claimPlayed.push(pid);
+    }
     state.claimRank = claimRank; state.passes = 0; state.revealed = null;
     state.pendingWin = player.hand.length === 0 ? pid : null;
     state.version += 1;
@@ -284,7 +289,7 @@
       claimRank: lp.claimRank, honest: honest, pickerName: picker.name, pileCount: pileCount };
     state.event = (honest ? "Honest! ✅ " : "Bluff caught! 🚨 ") + bluffer.name + " claimed " + lp.claimRank +
       " — shown: " + lp.cards.join(", ") + ". " + picker.name + " picks up " + pileCount + (pileCount === 1 ? " card" : " cards");
-    state.pile = []; state.lastPlay = null; state.claimRank = null; state.passes = 0; state.pendingWin = null;
+    state.pile = []; state.lastPlay = null; state.claimRank = null; state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.pendingWin = null;
     state.version += 1;
     // Honest empty-hand bluffer is safe; game continues until one remains.
     if (honest && bluffer.hand.length === 0 && bluffMarkSafe(state, bluffer)) return state;
@@ -302,12 +307,26 @@
     if (state.status !== "playing" || idx !== state.turn) throw new Error("Not your turn");
     if (!state.lastPlay) throw new Error("You must play first");
     if (bluffConfirmPending(state, idx)) { state.version += 1; return state; }
+    // Full cycle: everyone played this claim and turn is back to the leader.
+    // Leader passing (no Show) discards the pile and the leader leads a new
+    // claim/rank himself; turn does NOT move to the last player.
+    var activeNow = bluffActive(state);
+    var playedAll = Array.isArray(state.claimPlayed) && activeNow.length > 1 &&
+      activeNow.every(function (p) { return state.claimPlayed.indexOf(p.id) !== -1; });
+    if (state.claimLeader === pid && playedAll && state.lastPlay.pid !== pid) {
+      state.pile = []; state.lastPlay = null; state.claimRank = null;
+      state.claimLeader = null; state.claimPlayed = []; state.passes = 0;
+      state.version += 1;
+      state.event = state.players[idx].name + " passed — pile discarded. " + state.players[idx].name + " leads a new claim";
+      state.turn = idx;
+      return state;
+    }
     state.passes += 1; state.version += 1;
     var active = bluffActive(state).length;
     if (state.passes >= Math.max(1, active - 1)) {
       var leaderId = state.lastPlay.pid;
       var leaderP = state.players.find(function (p) { return p.id === leaderId; });
-      state.pile = []; state.lastPlay = null; state.claimRank = null; state.passes = 0;
+      state.pile = []; state.lastPlay = null; state.claimRank = null; state.claimLeader = null; state.claimPlayed = []; state.passes = 0;
       if (leaderP && leaderP.hand.length === 0) {
         state.pendingWin = null;
         if (bluffMarkSafe(state, leaderP)) return state;
