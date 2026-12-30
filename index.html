@@ -1350,6 +1350,11 @@ function unlockGameSounds() {
     el.muted = true; el.play().then(function(){ el.pause(); el.currentTime = 0; el.muted = false; }).catch(function(){ el.muted = false; });
   });
 }
+function stopGameSounds() {
+  try { if (thullaAudioEl) { thullaAudioEl.pause(); thullaAudioEl.currentTime = 0; } } catch (e) {}
+  try { if (ammiAudioEl) { ammiAudioEl.pause(); ammiAudioEl.currentTime = 0; } } catch (e) {}
+  window._thullaSoundTimer && clearTimeout(window._thullaSoundTimer);
+}
 function soundAmmi() {
   try { if (!ammiAudioEl) ammiAudioEl = new Audio(AMMI_AUDIO); ammiAudioEl.currentTime = 0; ammiAudioEl.volume = 1; ammiAudioEl.play().catch(function () {}); } catch (e) {}
 }
@@ -1388,7 +1393,7 @@ function gameSounds(game) {
         (game.consecutiveThulla == null && window._lastThullaVictim === victimName);
       window._lastThullaVictim = victimName;
       // Shop "Special Thulla Sound" equipped: special sound on every thulla.
-      setTimeout(function () { if (window._specialSound || isConsecutive) soundAmmi(); else soundThulla(); }, wait);
+      window._thullaSoundTimer = setTimeout(function () { if (room && room.game && room.game.bhabhi) return; if (window._specialSound || isConsecutive) soundAmmi(); else soundThulla(); }, wait);
     }
     else if (snap.status === "finished") soundWin();
     else soundCardThrow();
@@ -1739,6 +1744,7 @@ function renderResult(game) {
     '</span><span style="color:#ffd54d;font-weight:800">BHABHI</span></div>');
   $("result-list").innerHTML = rows.join("");
   recordBotResult(game);
+  if (typeof stopGameSounds === "function") stopGameSounds();
   $("play-again").classList.toggle("hidden", spectating || !isHost());
   $("result-wait").classList.toggle("hidden", !spectating && isHost());
 }
