@@ -978,7 +978,7 @@ function createRoom() {
       throw e;
     });
   };
-  roomCode = makeCode(); enterRoom(); heartbeat(); attempt().then(function () {})
+  roomCode = makeCode(); window._roomCreatedAt = Date.now(); enterRoom(); heartbeat(); attempt().then(function () {})
     .catch(function () { toast("Could not create room. Check internet."); roomCode = null; })
     .finally(function () { busy.create = false; $("create-room").disabled = false; });
 }
@@ -1011,7 +1011,7 @@ function enterRoom() {
   prevGameSnap = null;
   if (roomUnsub) roomUnsub();
   roomUnsub = db.collection("rooms").doc(roomCode).onSnapshot(function (doc) {
-    if (!doc.exists) { toast("Room closed"); leaveRoom(false); return; }
+    if (!doc.exists) { if (window._roomCreatedAt && Date.now() - window._roomCreatedAt < 15000) return; toast("Room closed"); leaveRoom(false); return; }
     room = doc.data();
     renderRoom();
   }, function () { pollRoom(); });
