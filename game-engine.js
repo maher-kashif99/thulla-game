@@ -291,7 +291,9 @@
     if (honest && bluffer.hand.length === 0) {
       state.event += " " + bluffer.name + " is safe (#" + bluffer.finish + ") ✅";
     }
-    state.turn = state.players.findIndex(function (p) { return p.id === picker.id; });
+    // Turn after show: honest -> thrower plays again; bluff caught -> challenger plays.
+    var nextPlayer = honest ? bluffer : challenger;
+    state.turn = state.players.findIndex(function (p) { return p.id === nextPlayer.id; });
     if (state.players[state.turn].out || !state.players[state.turn].hand.length) state.turn = bluffNext(state, state.turn);
     return state;
   }

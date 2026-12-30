@@ -567,7 +567,9 @@ if (E) {
     if (honest && bluffer.hand.length === 0) {
       state.event += " " + bluffer.name + " is safe (#" + bluffer.finish + ") ✅";
     }
-    state.turn = state.players.findIndex(function (p) { return p.id === picker.id; });
+    // Turn after show: honest -> thrower plays again; bluff caught -> challenger plays.
+    var nextPlayer = honest ? bluffer : challenger;
+    state.turn = state.players.findIndex(function (p) { return p.id === nextPlayer.id; });
     if (state.players[state.turn].out || !state.players[state.turn].hand.length) state.turn = bluffNext(state, state.turn);
     return state;
   };
@@ -1487,6 +1489,16 @@ function wireEmojiChat() {
     if (input) input.onkeydown = function (e) { if (e.key === "Enter") sendChat(where); };
   });
 }
+function playerNoLabel(idx, name) { return "Player " + (idx + 1) + " · " + name; }
+function nextTurnLabel(game) {
+  if (!game || !game.players || game.status !== "playing") return "";
+  for (var step = 1; step <= game.players.length; step++) {
+    var i = (game.turn + step) % game.players.length;
+    var pl = game.players[i];
+    if (!pl.out && pl.hand && pl.hand.length) return " · Next: Player " + (i + 1);
+  }
+  return "";
+}
 function renderRoom() {
   if (!room) return;
   wireEmojiChat(); renderChat();
@@ -1498,11 +1510,11 @@ function renderRoom() {
     show("lobby");
     $("lobby-code").textContent = roomCode + "  •  " + (room.gameType === "bluff" ? "🃏 Bluff" : "♠ Thulla") + (room.private ? "  •  🔒 Private" : "  •  🌐 Open");
     $("lobby-count").textContent = room.players.length;
-    $("lobby-players").innerHTML = room.players.map(function (p) {
+    $("lobby-players").innerHTML = room.players.map(function (p, pIdx) {
       var info = playerInfo(p.id, p);
       var isOn = p.id === me.id || onlinePlayers.some(function (x) { return x.id === p.id; });
       return '<div class="player-line">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id) +
-        "<span>" + esc(info.name) +
+        "<span><b>Player " + (pIdx + 1) + "</b> · " + esc(info.name) +
         (info.username ? '<br><span class="uname">@' + esc(info.username) + "</span>" : "") + "</span>" +
         (p.id === room.hostId ? '<span class="badge">host</span>' : "") +
         (p.id === me.id ? '<span class="badge">you</span>' : "") + "</div>";
@@ -1712,7 +1724,7 @@ function renderBluff(game) {
     var info = playerInfo(p.id, p);
     var isOn = onlinePlayers.some(function (x) { return x.id === p.id; });
     return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id) +
-       '<div class="nm">' + esc(p.name) + '</div><div class="ct">' + (p.out ? "✅ Safe #" + (p.finish || "") : p.hand.length + " cards") + '</div></div>';
+       '<div class="nm">Player ' + (i + 1) + ' · ' + esc(p.name) + '</div><div class="ct">' + (p.out ? "✅ Safe #" + (p.finish || "") : p.hand.length + " cards") + '</div></div>';
   }).join("");
   $("event").textContent = game.event || "";
   var trickEl = $("trick"); trickEl.className = "trick";
@@ -1729,9 +1741,9 @@ function renderBluff(game) {
     (shown ? '<div style="display:flex;gap:8px;justify-content:center;margin-top:10px;flex-wrap:wrap">' + shown + "</div>" : "");
   var myTurn = game.status === "playing" && game.turn === myIdx && !spectating;
   var turnPlayer = game.players[game.turn];
-  $("turn-banner").textContent = spectating ? "👀 Watch mode — " + (turnPlayer ? turnPlayer.name + "'s turn" : "")
-    : myTurn ? "⭐ Your turn — select 1-4 cards, claim, Play / Challenge / Pass"
-    : (turnPlayer ? turnPlayer.name + "'s turn…" : "");
+  $("turn-banner").textContent = (spectating ? "👀 Watch mode — " : "") +
+    (turnPlayer ? "Player " + (game.turn + 1) + " · " + turnPlayer.name + "'s turn" + nextTurnLabel(game) : "") +
+    (myTurn ? " ⭐ Your turn — select 1-4 cards, claim, Play / Challenge / Pass" : "");
   var meP = game.players[myIdx];
   bluffSelected = bluffSelected.filter(function (i) { return meP && i < meP.hand.length; });
   ($("hand-count")||{}).textContent = meP ? (meP.out ? "✅ Safe #" + (meP.finish || "") : meP.hand.length + " cards") : "";
@@ -1809,7 +1821,7 @@ function renderGame(game) {
     var info = playerInfo(p.id, p);
     var isOn = onlinePlayers.some(function (x) { return x.id === p.id; });
     return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id) +
-      '<div class="nm">' + esc(p.name) + '</div><div class="ct">' + label + "</div></div>";
+      '<div class="nm">Player ' + (i + 1) + ' · ' + esc(p.name) + '</div><div class="ct">' + label + "</div></div>";
   }).join("");
 
   $("event").textContent = game.event || "";
@@ -1829,8 +1841,8 @@ function renderGame(game) {
 
   var myTurn = game.status === "playing" && game.turn === myIdx;
   var turnPlayer = game.players[game.turn];
-  $("turn-banner").textContent = myTurn ? "⭐ Your turn — tap a card"
-    : (turnPlayer ? turnPlayer.name + "'s turn…" : "");
+  $("turn-banner").textContent = (turnPlayer ? "Player " + (game.turn + 1) + " · " + turnPlayer.name + "'s turn" + nextTurnLabel(game) : "") +
+    (myTurn ? " ⭐ Your turn — tap a card" : "");
 
   var meP = game.players[myIdx];
   var legal = myTurn ? E.legalCards(game, me.id) : [];
@@ -1856,7 +1868,7 @@ function renderGame(game) {
   if (meP && meP.out) $("turn-banner").textContent = "✅ You are safe! Watching the game…";
   if (spectating) {
     $("turn-banner").textContent = "👀 Watch mode — " +
-      (turnPlayer ? turnPlayer.name + "'s turn" : "");
+      (turnPlayer ? "Player " + (game.turn + 1) + " · " + turnPlayer.name + "'s turn" + nextTurnLabel(game) : "");
     ($("hand-count")||{}).textContent = "";
     $("hand").innerHTML = '<div class="empty">You are spectating this game</div>';
   }
