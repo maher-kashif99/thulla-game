@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="10.2";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="10.3";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -436,7 +436,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=10.0"></script>
+<script src="game-engine.js?v=10.3"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -762,20 +762,7 @@ function listenLobbyData() {
   lobbyUnsubs.push(db.collection("players").onSnapshot(function (snap) { applyPlayers(snap); },
     function () { pollLobbyData(); }));
   lobbyUnsubs.push(db.collection("rooms").onSnapshot(function (snap) {
-    openRooms = []; liveGames = [];
-    snap.forEach(function (d) {
-      var r = d.data();
-      if (cleanupStaleRoom(d.id, r)) return;
-      if (!r.private && r.status === "lobby" && (r.players || []).length < 8) {
-        openRooms.push({ code: d.id, hostName: r.hostName, hostId: r.hostId, count: (r.players || []).length, gameType: r.gameType || "thulla" });
-      }
-      if (!r.private && r.status === "playing") {
-        liveGames.push({ code: d.id, hostName: r.hostName,
-          count: (r.players || []).length,
-          names: (r.players || []).map(function (p) { return p.name; }).join(", ") });
-      }
-    });
-    renderRooms(); renderLiveGames();
+    processRoomsSnapshot(snap);
   }, function () { pollLobbyData(); }));
   lobbyUnsubs.push(db.collection("joinRequests").where("toHostId", "==", me.id).onSnapshot(function (snap) {
     joinRequests = [];
@@ -965,7 +952,7 @@ function applyPlayers(snap) {
     });
   }
   prevOnlineIds = nowOnline;
-  renderOnline(); renderInviteList(); renderVoice(); connectVoicePeers();
+  renderOnline(); renderInviteList(); renderVoice(); connectVoicePeers(); reprocessRooms();
 }
 function lastSeenText(ts) {
   if (!ts) return "offline";
@@ -976,26 +963,54 @@ function lastSeenText(ts) {
   if (hrs < 24) return hrs + " hr ago";
   return Math.floor(hrs / 24) + " day ago";
 }
+/* Last rooms snapshot, kept so the Open rooms list can be re-filtered
+   when presence ages (host goes offline) without waiting for a new
+   rooms snapshot — a stale lobby must disappear on its own. */
+var _lastRoomsDocs = null;
+function processRoomsSnapshot(snap) {
+  var docs = [];
+  snap.forEach(function (d) { docs.push({ id: d.id, data: d.data() }); });
+  _lastRoomsDocs = docs;
+  openRooms = []; liveGames = [];
+  docs.forEach(function (d) {
+    var r = d.data;
+    if (cleanupStaleRoom(d.id, r)) return;
+    if (!r.private && r.status === "lobby" && (r.players || []).length < 8) {
+      openRooms.push({ code: d.id, hostName: r.hostName, hostId: r.hostId, count: (r.players || []).length, gameType: r.gameType || "thulla",
+        updatedAt: r.updatedAt || r.createdAt || 0, playerIds: (r.players || []).map(function (pl) { return pl.id; }) });
+    }
+    if (!r.private && r.status === "playing") {
+      liveGames.push({ code: d.id, hostName: r.hostName,
+        count: (r.players || []).length,
+        names: (r.players || []).map(function (p) { return p.name; }).join(", ") });
+    }
+  });
+  renderRooms(); renderLiveGames();
+}
+function reprocessRooms() {
+  if (!_lastRoomsDocs) return;
+  /* Presence updates arrive with every heartbeat; only rebuild the
+     list when a shown lobby has actually gone stale, otherwise the
+     Request/Join buttons would be recreated under the user's finger. */
+  var now = Date.now();
+  var anyStale = openRooms.some(function (r) {
+    if (r.code === roomCode) return false;
+    var present = (r.playerIds || []).some(function (id) {
+      return playerPresentInRoom({ id: id }, r.code);
+    });
+    return !present && (hostOfflineLong(r, r.updatedAt, now) ||
+      (r.updatedAt > 0 && now - r.updatedAt > 5 * 60 * 1000));
+  });
+  if (!anyStale) return;
+  processRoomsSnapshot({ forEach: function (fn) {
+    _lastRoomsDocs.forEach(function (d) { fn({ id: d.id, data: function () { return d.data; } }); });
+  } });
+}
 /* Polling fallback: guarantees fresh data even if the live listener stalls
    (some phone WebViews drop the realtime connection). */
 function pollLobbyData() {
   db.collection("players").get({ source: "server" }).then(applyPlayers).catch(function () {});
-  db.collection("rooms").get({ source: "server" }).then(function (snap) {
-    openRooms = []; liveGames = [];
-    snap.forEach(function (d) {
-      var r = d.data();
-      if (cleanupStaleRoom(d.id, r)) return;
-      if (!r.private && r.status === "lobby" && (r.players || []).length < 8) {
-        openRooms.push({ code: d.id, hostName: r.hostName, hostId: r.hostId, count: (r.players || []).length, gameType: r.gameType || "thulla" });
-      }
-      if (!r.private && r.status === "playing") {
-        liveGames.push({ code: d.id, hostName: r.hostName,
-          count: (r.players || []).length,
-          names: (r.players || []).map(function (p) { return p.name; }).join(", ") });
-      }
-    });
-    renderRooms(); renderLiveGames();
-  }).catch(function () {});
+  db.collection("rooms").get({ source: "server" }).then(processRoomsSnapshot).catch(function () {});
 }
 var moveSyncPending = 0, moveSyncSettledAt = 0;
 function pollRoom() {
@@ -1034,6 +1049,7 @@ function refreshPresenceAges() {
     if (dir && !online && (dir.room || dir.voice)) { dir.room = ""; dir.voice = ""; changed = true; }
   });
   onlinePlayers = allPlayers.filter(function (p) { return p.online; });
+  reprocessRooms(); // host crossed the 2-min offline line: drop stale lobby now
   if (changed) {
     prevOnlineIds = {};
     onlinePlayers.forEach(function (p) { prevOnlineIds[p.id] = p; });
@@ -1173,20 +1189,50 @@ function pruneStaleLobbyPlayers() {
   if (actor !== me.id) return;
   pruneStalePlayers(roomCode, room);
 }
+var _staleRoomDeletedAt = {};
+function deleteStaleRoom(code) {
+  var now = Date.now();
+  if (_staleRoomDeletedAt[code] && now - _staleRoomDeletedAt[code] < 60000) return;
+  _staleRoomDeletedAt[code] = now;
+  db.collection("rooms").doc(code).delete().catch(function () {});
+}
+/* Host offline for over 2 minutes? Unknown host (presence not loaded
+   yet) is NOT stale, so a fresh room never flickers or gets deleted
+   before the players snapshot arrives. onlineAt 0 means the app was
+   closed (markOfflineNow); its duration is unknown, so the room's
+   updatedAt age is used for that case. */
+function hostOfflineLong(r, last, now) {
+  if (!r.hostId) return false;
+  if (r.hostId === me.id) return last > 0 && now - last > 2 * 60 * 1000;
+  var info = (window.playersDir || {})[r.hostId];
+  if (!info) return false;
+  if (info.onlineAt > 0) return now - info.onlineAt > 2 * 60 * 1000;
+  return last > 0 && now - last > 2 * 60 * 1000;
+}
 function cleanupStaleRoom(code, r) {
   var players = r.players || [];
-  if (!players.length) { db.collection("rooms").doc(code).delete().catch(function () {}); return true; }
+  if (!players.length) { deleteStaleRoom(code); return true; }
   var someonePresent = players.some(function (p) { return playerPresentInRoom(p, code); });
   var last = r.updatedAt || r.createdAt || 0;
-  if (!someonePresent) {
+  var now = Date.now();
+  if (!someonePresent && code !== roomCode) {
+    /* Stale lobby: host offline > 2 min, or room untouched > 5 min.
+       Hide it from Open rooms and delete it. An active lobby (anyone
+       present, incl. a waiting guest while the host is away) is kept. */
+    if (r.status === "lobby" &&
+        (hostOfflineLong(r, last, now) || (last > 0 && now - last > 5 * 60 * 1000))) {
+      deleteStaleRoom(code);
+      return true;
+    }
     // All humans inactive/left: end the room. Bots must never keep a
-    // game going on their own. 2-min grace covers join/heartbeat lag.
-    if (last > 0 && Date.now() - last > 10 * 60 * 1000) {
-      db.collection("rooms").doc(code).delete().catch(function () {});
+    // game going on their own.
+    if (last > 0 && now - last > 10 * 60 * 1000) {
+      deleteStaleRoom(code);
       return true;
     }
     return false;
   }
+  if (!someonePresent) return false; // my own room: never self-delete
   // Someone is here: room continues (even if host left — host transfers
   // on leave/prune). Just remove stale lobby sitters.
   if (code !== roomCode) pruneStalePlayers(code, r);
