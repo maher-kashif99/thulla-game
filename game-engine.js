@@ -137,7 +137,7 @@
 
     if (kind === "thulla") {
       leader.hand = sortHand(leader.hand.concat(trickCards));
-      state.event = "Thulla! " + leader.name + " picks up " + trickCards.length + " cards";
+      state.event = "Thulla! " + leader.name + " picks up " + trickCards.length + (trickCards.length === 1 ? " card" : " cards");
       markOutInPlayOrder(state, leader.id);
     } else {
       state.event = kind === "first"
@@ -265,7 +265,7 @@
     state.claimRank = claimRank; state.passes = 0; state.revealed = null;
     state.pendingWin = player.hand.length === 0 ? pid : null;
     state.version += 1;
-    state.event = player.name + " played " + cards.length + " card(s) face down claiming " + claimRank;
+    state.event = player.name + " played " + cards.length + (cards.length === 1 ? " card" : " cards") + " face down claiming " + claimRank;
     state.turn = bluffNext(state, idx);
     return state;
   }
@@ -283,7 +283,7 @@
     state.revealed = { pid: lp.pid, name: bluffer.name, cards: lp.cards.slice(),
       claimRank: lp.claimRank, honest: honest, pickerName: picker.name, pileCount: pileCount };
     state.event = (honest ? "Honest! ✅ " : "Bluff caught! 🚨 ") + bluffer.name + " claimed " + lp.claimRank +
-      " — shown: " + lp.cards.join(", ") + ". " + picker.name + " picks up " + pileCount + " cards";
+      " — shown: " + lp.cards.join(", ") + ". " + picker.name + " picks up " + pileCount + (pileCount === 1 ? " card" : " cards");
     state.pile = []; state.lastPlay = null; state.claimRank = null; state.passes = 0; state.pendingWin = null;
     state.version += 1;
     // Honest empty-hand bluffer is safe; game continues until one remains.

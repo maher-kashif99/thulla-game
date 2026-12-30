@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="10.3";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="10.4";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -77,13 +77,13 @@
   .table { background:radial-gradient(ellipse at center, rgba(23,122,73,.55), rgba(0,0,0,.35)); border:2px solid rgba(255,213,77,.55); box-shadow:inset 0 0 40px rgba(0,0,0,.45), 0 10px 30px rgba(0,0,0,.4); border-radius:18px;
     min-height:150px; padding:14px; text-align:center; margin-bottom:12px; }
   .event { font-size:14px; color:#ffe082; min-height:20px; margin-bottom:10px; }
-  .trick { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; }
-  .trick .slot { text-align:center; font-size:12px; font-weight:700; opacity:.95; }
+  .trick { display:flex; gap:10px; justify-content:center; flex-wrap:wrap; align-items:flex-start; }
+  .trick .slot { flex:0 0 72px; width:72px; text-align:center; font-size:12px; font-weight:700; opacity:1; overflow-wrap:anywhere; }
   .trick .pcard { width:66px; height:94px; font-size:22px; border-radius:10px; }
-  .trick .slot.latest .pcard { outline:3px solid #ffd54d; animation:pop .35s ease; }
-  .trick.last .slot { opacity:.75; }
+  .trick .slot.latest .pcard { outline:3px solid #ffd54d; opacity:1; animation:pop .25s ease both; }
+  .trick.last .slot { opacity:1; }
   .trick-label { font-size:12px; opacity:.8; margin-bottom:6px; }
-  @keyframes pop { 0% { transform:scale(.5) translateY(26px); opacity:0; }
+  @keyframes pop { 0% { transform:scale(.85) translateY(10px); opacity:.85; }
     100% { transform:scale(1) translateY(0); opacity:1; } }
   .pcard { width:52px; height:74px; background:#fff; border-radius:8px; color:#111;
     display:flex; flex-direction:column; align-items:center; justify-content:center;
@@ -118,7 +118,7 @@
   .hand .pcard { flex:none; }
   .pcard.back { background:repeating-linear-gradient(45deg,#7f1d1d 0 8px,#991b1b 8px 16px); color:#ffd54d;
     border:3px solid #fff; display:flex; align-items:center; justify-content:center; font-size:26px; }
-  .trick .pcard { width:56px; height:80px; }
+  .trick .pcard { width:56px; height:80px; opacity:1; margin-left:auto; margin-right:auto; }
   .hand .pcard.selected { transform:translateY(-18px) scale(1.1);
     background:linear-gradient(180deg,#fff59d,#ffe082);
     border:4px solid #ff1744; outline:3px solid #ffd54d; outline-offset:2px;
@@ -436,7 +436,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=10.3"></script>
+<script src="game-engine.js?v=10.4"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -552,7 +552,7 @@ if (E) {
     state.claimRank = claimRank; state.passes = 0; state.revealed = null;
     state.pendingWin = player.hand.length === 0 ? pid : null;
     state.version += 1;
-    state.event = player.name + " played " + cards.length + " card(s) face down claiming " + claimRank;
+    state.event = player.name + " played " + cards.length + (cards.length === 1 ? " card" : " cards") + " face down claiming " + claimRank;
     state.turn = bluffNext(state, idx);
     return state;
   };
@@ -570,7 +570,7 @@ if (E) {
     state.revealed = { pid: lp.pid, name: bluffer.name, cards: lp.cards.slice(),
       claimRank: lp.claimRank, honest: honest, pickerName: picker.name, pileCount: pileCount };
     state.event = (honest ? "Honest! ✅ " : "Bluff caught! 🚨 ") + bluffer.name + " claimed " + lp.claimRank +
-      " — shown: " + lp.cards.join(", ") + ". " + picker.name + " picks up " + pileCount + " cards";
+      " — shown: " + lp.cards.join(", ") + ". " + picker.name + " picks up " + pileCount + (pileCount === 1 ? " card" : " cards");
     state.pile = []; state.lastPlay = null; state.claimRank = null; state.passes = 0; state.pendingWin = null;
     state.version += 1;
     // Honest empty-hand bluffer is safe; game continues until one remains.
@@ -1037,7 +1037,7 @@ function resyncRoomFromServer(code) {
     return false;
   });
 }
-setInterval(pollRoom, 4000);
+setInterval(pollRoom, 2500);
 function refreshPresenceAges() {
   var now = Date.now(), changed = false;
   allPlayers.forEach(function (p) {
@@ -1057,7 +1057,7 @@ function refreshPresenceAges() {
   } else renderOnline(); // reserve-ignore minute text / last-seen age
 }
 setInterval(function () { if (me.name && !document.hidden) refreshPresenceAges(); }, 5000);
-setInterval(function(){ if (!document.hidden) pollLobbyData(); }, 60000);
+setInterval(function(){ if (!document.hidden && me.name) pollLobbyData(); }, 15000);
 document.addEventListener("visibilitychange", function () {
   if (!document.hidden) { heartbeat(); pollLobbyData(); pollRoom(); if (voiceOn) connectVoicePeers(); }
   else heartbeat(); // fresh timestamp before backgrounding (WhatsApp etc.)
@@ -1298,7 +1298,11 @@ function renderInviteList() {
   var el = $("invite-list");
   if (!el || !room) return;
   var inRoom = (room.players || []).map(function (p) { return p.id; });
-  var list = onlinePlayers.filter(function (p) { return inRoom.indexOf(p.id) === -1; });
+  var inRoomNames = (room.players || []).map(function (p) { return (p.username || "").toLowerCase(); }).filter(Boolean);
+  var list = onlinePlayers.filter(function (p) {
+    return p.id !== me.id && inRoom.indexOf(p.id) === -1 &&
+      inRoomNames.indexOf((p.username || "").toLowerCase()) === -1;
+  });
   if (!list.length) { el.innerHTML = '<div class="empty">No friend online right now</div>'; return; }
   el.innerHTML = list.map(function (p) {
     var sent = invitedIds[p.id];
@@ -1899,7 +1903,7 @@ function renderBluff(game) {
     var info = playerInfo(p.id, p);
     var isOn = onlinePlayers.some(function (x) { return x.id === p.id; });
     return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id, i + 1) +
-       '<div class="nm">' + esc(p.name) + '</div><div class="ct">' + (p.out ? "✅ Safe #" + (p.finish || "") : p.hand.length + " cards") + '</div></div>';
+       '<div class="nm">' + esc(p.name) + '</div><div class="ct">' + (p.out ? "✅ Safe #" + (p.finish || "") : p.hand.length + (p.hand.length === 1 ? " card" : " cards")) + '</div></div>';
   }).join("");
   $("event").textContent = game.event || "";
   var trickEl = $("trick"); trickEl.className = "trick";
@@ -1907,10 +1911,10 @@ function renderBluff(game) {
   var lpName = lp ? ((game.players.find(function (p) { return p.id === lp.pid; }) || {}).name || "") : "";
   var backs = lp ? Array(lp.count).fill('<div class="pcard back">🂠</div>').join("") : "";
   var shown = rev ? rev.cards.map(function (c) { return cardHtml(c, rev.honest ? "legal" : "thulla"); }).join("") : "";
-  trickEl.innerHTML = '<div class="empty">🃏 Bluff pile: <b>' + (game.pile || []).length + " cards</b>" +
+  trickEl.innerHTML = '<div class="empty">🃏 Bluff pile: <b>' + (game.pile || []).length + ((game.pile || []).length === 1 ? " card</b>" : " cards</b>") +
     (game.claimRank ? "<br>Claimed rank: <b>" + esc(game.claimRank) + "</b>" : "<br>No claim yet") +
-    (lp ? "<br>" + esc(lpName) + " played " + lp.count + " face-down card(s) claiming <b>" + esc(lp.claimRank) + "</b>" : "") +
-    (rev ? "<br>" + (rev.honest ? "✅ Honest!" : "🚨 Bluff caught!") + " " + esc(rev.name) + " claimed " + esc(rev.claimRank) + " — shown below. " + esc(rev.pickerName) + " picked up " + rev.pileCount + " cards" : "") +
+    (lp ? "<br>" + esc(lpName) + " played " + lp.count + (lp.count === 1 ? " face-down card" : " face-down cards") + " claiming <b>" + esc(lp.claimRank) + "</b>" : "") +
+    (rev ? "<br>" + (rev.honest ? "✅ Honest!" : "🚨 Bluff caught!") + " " + esc(rev.name) + " claimed " + esc(rev.claimRank) + " — shown below. " + esc(rev.pickerName) + " picked up " + rev.pileCount + (rev.pileCount === 1 ? " card" : " cards") : "") +
     "</div>" +
     (backs ? '<div style="display:flex;gap:8px;justify-content:center;margin-top:10px;flex-wrap:wrap">' + backs + "</div>" : "") +
     (shown ? '<div style="display:flex;gap:8px;justify-content:center;margin-top:10px;flex-wrap:wrap">' + shown + "</div>" : "");
@@ -1922,7 +1926,7 @@ function renderBluff(game) {
     (myTurn ? " ⭐ Your turn — select 1-4 cards, claim, Play / Challenge / Pass" : "");
   var meP = game.players[myIdx];
   bluffSelected = bluffSelected.filter(function (i) { return meP && i < meP.hand.length; });
-  ($("hand-count")||{}).textContent = meP ? (meP.out ? "✅ Safe #" + (meP.finish || "") : meP.hand.length + " cards") : "";
+  ($("hand-count")||{}).textContent = meP ? (meP.out ? "✅ Safe #" + (meP.finish || "") : meP.hand.length + (meP.hand.length === 1 ? " card" : " cards")) : "";
   $("hand").innerHTML = spectating ? '<div class="empty">You are spectating this game</div>'
     : meP ? meP.hand.map(function (card, idx) {
         var sel = bluffSelected.indexOf(idx) !== -1 ? " selected" : "";
@@ -1998,7 +2002,7 @@ function renderGame(game) {
   $("opponents").innerHTML = game.players.map(function (p, i) {
     if (p.id === me.id) return "";
     var cls = "opp" + (game.turn === i && game.status === "playing" ? " turn" : "") + (p.out ? " out" : "");
-    var label = p.out ? "✅ Safe" : p.hand.length + " cards";
+    var label = p.out ? "✅ Safe" : p.hand.length + (p.hand.length === 1 ? " card" : " cards");
     var info = playerInfo(p.id, p);
     var isOn = onlinePlayers.some(function (x) { return x.id === p.id; });
     return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id, i + 1) +
@@ -2028,7 +2032,7 @@ function renderGame(game) {
 
   var meP = game.players[myIdx];
   var legal = myTurn ? E.legalCards(game, me.id) : [];
-  ($("hand-count")||{}).textContent = meP ? meP.hand.length + " cards" : "";
+  ($("hand-count")||{}).textContent = meP ? meP.hand.length + (meP.hand.length === 1 ? " card" : " cards") : "";
   $("hand").innerHTML = meP ? meP.hand.map(function (card) {
     var cls = myTurn ? (legal.indexOf(card) !== -1 ? "legal" : "illegal") : "";
     return '<div data-card="' + card + '">' + cardHtml(card, cls + (card === selectedCard ? " selected" : "")) + "</div>";
@@ -2583,7 +2587,7 @@ function startVoice() {
       voiceSignalRef().where("to", "==", me.id).get({ source: "server" }).then(onSignals2).catch(function () {});
     }, 10000);
     connectVoicePeers();
-    toast("🎧 Listening only — mic not allowed. Tap Enable Mic to retry");
+    toast("🎧 Listening only — mic blocked" + (e && e.name ? " (" + e.name + ")" : "") + ". Tap Enable Mic, choose Allow in browser site settings, then retry");
     renderVoice();
   });
 }
@@ -2628,7 +2632,16 @@ function claimUsername(username, pin) {
     });
   });
 }
+function refreshDrawerProfile() {
+  var el = $("drawer-profile"); if (!el) return;
+  el.innerHTML = me.name ? "<b>" + esc(me.name) + "</b>" + (me.username ? " · @"+esc(me.username) : "")
+    : "<b>Player</b>";
+}
+function clearPasswordFields() {
+  ["setup-pin","login-pin","settings-pin"].forEach(function (id) { var el=$(id); if(el) el.value=""; });
+}
 function finishSetup() {
+  clearPasswordFields(); refreshDrawerProfile();
   saveMe(); heartbeat(); listenLobbyData(); renderMyProfile(); show("home"); pollLobbyData();
   if (typeof loadCloudProfile === "function") loadCloudProfile();
   toast("Welcome! Your ID is @" + me.username);
@@ -2779,8 +2792,7 @@ function openDrawer(open) {
   $("drawer").classList.toggle("open", open);
   $("drawer-overlay").classList.toggle("open", open);
   if (open) {
-    $("drawer-profile").innerHTML = "<b>" + esc(me.name || "Player") + "</b>" +
-      (me.username ? " · @" + esc(me.username) : "");
+    refreshDrawerProfile();
     ($("menu-notify")||{}).textContent = "🔔 Notifications: " +
       (localStorage.getItem("thulla-notify") === "on" ? "ON" : "OFF");
   }
@@ -2830,6 +2842,7 @@ $("menu-logout").onclick = function () {
   me = { id: "p" + Math.random().toString(36).slice(2, 10), name: "", username: "", photo: "" };
   pendingPhoto = ""; selectedCard = null; invitedIds = {}; requestedRooms = {};
   currentInvite = null; window._pendingInvites = {}; $("invite-pop").classList.add("hidden");
+  clearPasswordFields(); refreshDrawerProfile();
   toast("Logged out");
   show("setup");
 };
