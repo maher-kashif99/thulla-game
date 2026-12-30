@@ -106,6 +106,9 @@
     border-radius:14px; font-size:15px; font-weight:700; box-shadow:none; }
   .drawer .menu-item:active { background:rgba(255,213,77,.2); }
   .hand .pcard { flex:none; }
+  .pcard.back { background:repeating-linear-gradient(45deg,#7f1d1d 0 8px,#991b1b 8px 16px); color:#ffd54d;
+    border:3px solid #fff; display:flex; align-items:center; justify-content:center; font-size:26px; }
+  .trick .pcard { width:56px; height:80px; }
   .hand .pcard.selected { transform:translateY(-16px) scale(1.08);
     outline:3px solid #4ade80; box-shadow:0 14px 24px rgba(0,0,0,.5); }
   body.card-size-s .hand .pcard { width:46px; height:66px; font-size:15px; }
@@ -453,10 +456,9 @@ if (OFFLINE) {
 }
 
 var E = window.ThullaEngine;
-/* Bluff fallback: if a cached old game-engine.js has no Bluff functions
-   (live error "E.startBluff is not a function"), define them inline so
-   Bluff start/play/challenge/pass always work. Mirrors game-engine.js. */
-if (E && typeof E.startBluff !== "function") {
+/* Bluff inline (always): face-down/revealed cards + elimination rank.
+   Mirrors game-engine.js; also covers cached old engine files. */
+if (E) {
   (function () {
     function shuffled(rng) {
       var deck = [];
@@ -465,86 +467,134 @@ if (E && typeof E.startBluff !== "function") {
       for (var i = deck.length - 1; i > 0; i--) { var j = Math.floor(rng() * (i + 1)); var t = deck[i]; deck[i] = deck[j]; deck[j] = t; }
       return deck;
     }
-    function nextIdx(st, from) {
-      for (var step = 1; step <= st.players.length; step++) {
-        var idx = (from + step) % st.players.length;
-        if (st.players[idx].hand.length || st.pendingWin === st.players[idx].id) return idx;
-      }
-      return from;
+  /* ---------- Bluff (elimination: play until one player remains) ---------- */
+  E.startBluff = function (players, decks, rng) {
+    if (typeof decks === "function") { rng = decks; decks = 1; }
+    decks = decks === 2 ? 2 : 1;
+    if (!players || players.length < 2 || players.length > 8) throw new Error("Bluff needs at least 2 players (max 8)");
+    var deck = shuffled(rng);
+    if (decks === 2) deck = deck.concat(shuffled(rng));
+    var ps = players.map(function (p) { return { id: p.id, name: p.name, hand: [], out: false, finish: 0 }; });
+    deck.forEach(function (card, i) { ps[i % ps.length].hand.push(card); });
+    ps.forEach(function (p) { p.hand = E.sortHand(p.hand); });
+    return { type: "bluff", decks: decks, status: "playing", players: ps, pile: [], lastPlay: null,
+      claimRank: null, passes: 0, pendingWin: null, winner: null, bhabhi: null, revealed: null,
+      finishOrder: [], trick: [], lastTrick: [], turn: 0, version: Date.now(),
+      event: ps[0].name + " starts Bluff — claim a rank and play 1-4 cards face down" };
+  };
+  function bluffActive(state) { return state.players.filter(function (p) { return !p.out && p.hand.length; }); }
+  function bluffNext(state, from) {
+    for (var step = 1; step <= state.players.length; step++) {
+      var idx = (from + step) % state.players.length;
+      if (!state.players[idx].out && state.players[idx].hand.length) return idx;
     }
-    function pendingWin(st, actorIdx) {
-      if (st.pendingWin && st.players[actorIdx].id !== st.pendingWin) {
-        var w = st.players.find(function (p) { return p.id === st.pendingWin; });
-        if (w && w.hand.length === 0) { st.status = "finished"; st.winner = w.id; st.finishOrder = [w.id]; st.event = w.name + " wins Bluff! 🏆"; return true; }
+    return from;
+  }
+  // Mark a confirmed empty-hand player safe; finish when one remains.
+  function bluffMarkSafe(state, player) {
+    if (!player || player.out || player.hand.length) return false;
+    player.out = true; player.finish = state.finishOrder.length + 1;
+    state.finishOrder.push(player.id);
+    if (state.pendingWin === player.id) state.pendingWin = null;
+    var active = bluffActive(state);
+    if (active.length <= 1) {
+      var loser = active[0];
+      if (loser && state.finishOrder.indexOf(loser.id) === -1) {
+        loser.finish = state.finishOrder.length + 1; state.finishOrder.push(loser.id);
       }
-      return false;
+      state.status = "finished"; state.winner = state.finishOrder[0] || null;
+      state.bhabhi = loser ? loser.id : null; state.pendingWin = null;
+      var w = state.players.find(function (p) { return p.id === state.winner; });
+      state.event = (w ? w.name : "") + " wins Bluff! 🏆 " + (loser ? loser.name + " is last." : "");
+      return true;
     }
-    E.startBluff = function (players, decks, rng) {
-      if (typeof decks === "function") { rng = decks; decks = 1; }
-      decks = decks === 2 ? 2 : 1;
-      if (!players || players.length < 2 || players.length > 8) throw new Error("Bluff needs at least 2 players (max 8)");
-      var deck = shuffled(rng); if (decks === 2) deck = deck.concat(shuffled(rng));
-      var ps = players.map(function (p) { return { id: p.id, name: p.name, hand: [], out: false, finish: 0 }; });
-      deck.forEach(function (card, i) { ps[i % ps.length].hand.push(card); });
-      ps.forEach(function (p) { p.hand = E.sortHand(p.hand); });
-      return { type: "bluff", decks: decks, status: "playing", players: ps, pile: [], lastPlay: null,
-        claimRank: null, passes: 0, pendingWin: null, winner: null, bhabhi: null,
-        finishOrder: [], trick: [], lastTrick: [], turn: 0, version: Date.now(),
-        event: ps[0].name + " starts Bluff — claim a rank and play 1-4 cards face down" };
-    };
-    E.bluffPlay = function (st, pid, cards, claimRank) {
-      var idx = st.players.findIndex(function (p) { return p.id === pid; });
-      if (st.status !== "playing" || idx !== st.turn) throw new Error("Not your turn");
-      if (!cards || cards.length < 1 || cards.length > 4) throw new Error("Play 1-4 cards");
-      if (st.claimRank && claimRank !== st.claimRank) throw new Error("Claim must be " + st.claimRank);
-      if (E.RANKS.indexOf(claimRank) === -1) throw new Error("Choose a claim rank");
-      var player = st.players[idx], handCopy = player.hand.slice();
-      cards.forEach(function (c) { var ci = handCopy.indexOf(c); if (ci === -1) throw new Error("Card not in hand"); handCopy.splice(ci, 1); });
-      if (pendingWin(st, idx)) return st;
-      player.hand = handCopy;
-      st.pile = st.pile.concat(cards);
-      st.lastPlay = { pid: pid, cards: cards.slice(), claimRank: claimRank, count: cards.length };
-      st.claimRank = claimRank; st.passes = 0;
-      st.pendingWin = player.hand.length === 0 ? pid : null;
-      st.version += 1;
-      st.event = player.name + " played " + cards.length + " card(s) claiming " + claimRank;
-      st.turn = nextIdx(st, idx);
-      return st;
-    };
-    E.bluffChallenge = function (st, pid) {
-      var idx = st.players.findIndex(function (p) { return p.id === pid; });
-      if (st.status !== "playing" || idx !== st.turn) throw new Error("Not your turn");
-      if (!st.lastPlay) throw new Error("Nothing to challenge");
-      var lp = st.lastPlay;
-      var bluffer = st.players.find(function (p) { return p.id === lp.pid; });
-      var challenger = st.players[idx];
-      var honest = lp.cards.every(function (c) { return E.rankOf(c) === lp.claimRank; });
-      var picker = honest ? challenger : bluffer;
-      picker.hand = E.sortHand(picker.hand.concat(st.pile));
-      st.event = (honest ? "Honest! " : "Bluff caught! ") + bluffer.name + " claimed " + lp.claimRank +
-        " (" + lp.cards.join(", ") + "). " + picker.name + " picks up " + st.pile.length + " cards";
-      st.pile = []; st.lastPlay = null; st.claimRank = null; st.passes = 0; st.pendingWin = null;
-      st.version += 1;
-      st.turn = st.players.findIndex(function (p) { return p.id === picker.id; });
-      return st;
-    };
-    E.bluffPass = function (st, pid) {
-      var idx = st.players.findIndex(function (p) { return p.id === pid; });
-      if (st.status !== "playing" || idx !== st.turn) throw new Error("Not your turn");
-      if (!st.lastPlay) throw new Error("You must play first");
-      if (pendingWin(st, idx)) return st;
-      st.passes += 1; st.version += 1;
-      var active = st.players.filter(function (p) { return p.hand.length; }).length;
-      if (st.passes >= Math.max(1, active - 1)) {
-        var leaderId = st.lastPlay.pid;
-        var leaderP = st.players.find(function (p) { return p.id === leaderId; });
-        if (leaderP && leaderP.hand.length === 0) { st.status = "finished"; st.winner = leaderId; st.finishOrder = [leaderId]; st.event = leaderP.name + " wins Bluff! 🏆"; return st; }
-        st.event = "Everyone passed — pile discarded. " + leaderP.name + " leads";
-        st.pile = []; st.lastPlay = null; st.claimRank = null; st.passes = 0;
-        st.turn = st.players.findIndex(function (p) { return p.id === leaderId; });
-      } else { st.event = st.players[idx].name + " passed"; st.turn = nextIdx(st, idx); }
-      return st;
-    };
+    state.event = player.name + " is safe (#" + player.finish + ") ✅ " + active.length + " players remain";
+    return false;
+  }
+  // Next player playing/passing accepts the pending empty hand as safe.
+  function bluffConfirmPending(state, actorIdx) {
+    if (!state.pendingWin || state.players[actorIdx].id === state.pendingWin) return false;
+    var w = state.players.find(function (p) { return p.id === state.pendingWin; });
+    state.pendingWin = null;
+    if (w && w.hand.length === 0) return bluffMarkSafe(state, w);
+    return false;
+  };
+  E.bluffPlay = function (state, pid, cards, claimRank) {
+    var idx = state.players.findIndex(function (p) { return p.id === pid; });
+    if (state.status !== "playing" || idx !== state.turn) throw new Error("Not your turn");
+    if (!cards || cards.length < 1 || cards.length > 4) throw new Error("Play 1-4 cards");
+    if (state.claimRank && claimRank !== state.claimRank) throw new Error("Claim must be " + state.claimRank);
+    if (E.RANKS.indexOf(claimRank) === -1) throw new Error("Choose a claim rank");
+    var player = state.players[idx];
+    var handCopy = player.hand.slice();
+    cards.forEach(function (c) {
+      var ci = handCopy.indexOf(c);
+      if (ci === -1) throw new Error("Card not in hand");
+      handCopy.splice(ci, 1);
+    });
+    if (bluffConfirmPending(state, idx)) { state.version += 1; return state; }
+    player.hand = handCopy;
+    state.pile = state.pile.concat(cards);
+    state.lastPlay = { pid: pid, cards: cards.slice(), claimRank: claimRank, count: cards.length };
+    state.claimRank = claimRank; state.passes = 0; state.revealed = null;
+    state.pendingWin = player.hand.length === 0 ? pid : null;
+    state.version += 1;
+    state.event = player.name + " played " + cards.length + " card(s) face down claiming " + claimRank;
+    state.turn = bluffNext(state, idx);
+    return state;
+  };
+  E.bluffChallenge = function (state, pid) {
+    var idx = state.players.findIndex(function (p) { return p.id === pid; });
+    if (state.status !== "playing" || idx !== state.turn) throw new Error("Not your turn");
+    if (!state.lastPlay) throw new Error("Nothing to challenge");
+    var lp = state.lastPlay;
+    var bluffer = state.players.find(function (p) { return p.id === lp.pid; });
+    var challenger = state.players[idx];
+    var honest = lp.cards.every(function (c) { return E.rankOf(c) === lp.claimRank; });
+    var picker = honest ? challenger : bluffer;
+    var pileCount = state.pile.length;
+    picker.hand = E.sortHand(picker.hand.concat(state.pile));
+    state.revealed = { pid: lp.pid, name: bluffer.name, cards: lp.cards.slice(),
+      claimRank: lp.claimRank, honest: honest, pickerName: picker.name, pileCount: pileCount };
+    state.event = (honest ? "Honest! ✅ " : "Bluff caught! 🚨 ") + bluffer.name + " claimed " + lp.claimRank +
+      " — shown: " + lp.cards.join(", ") + ". " + picker.name + " picks up " + pileCount + " cards";
+    state.pile = []; state.lastPlay = null; state.claimRank = null; state.passes = 0; state.pendingWin = null;
+    state.version += 1;
+    // Honest empty-hand bluffer is safe; game continues until one remains.
+    if (honest && bluffer.hand.length === 0 && bluffMarkSafe(state, bluffer)) return state;
+    if (honest && bluffer.hand.length === 0) {
+      state.event += " " + bluffer.name + " is safe (#" + bluffer.finish + ") ✅";
+    }
+    state.turn = state.players.findIndex(function (p) { return p.id === picker.id; });
+    if (state.players[state.turn].out || !state.players[state.turn].hand.length) state.turn = bluffNext(state, state.turn);
+    return state;
+  };
+  E.bluffPass = function (state, pid) {
+    var idx = state.players.findIndex(function (p) { return p.id === pid; });
+    if (state.status !== "playing" || idx !== state.turn) throw new Error("Not your turn");
+    if (!state.lastPlay) throw new Error("You must play first");
+    if (bluffConfirmPending(state, idx)) { state.version += 1; return state; }
+    state.passes += 1; state.version += 1;
+    var active = bluffActive(state).length;
+    if (state.passes >= Math.max(1, active - 1)) {
+      var leaderId = state.lastPlay.pid;
+      var leaderP = state.players.find(function (p) { return p.id === leaderId; });
+      state.pile = []; state.lastPlay = null; state.claimRank = null; state.passes = 0;
+      if (leaderP && leaderP.hand.length === 0) {
+        state.pendingWin = null;
+        if (bluffMarkSafe(state, leaderP)) return state;
+        state.turn = bluffNext(state, state.players.findIndex(function (p) { return p.id === leaderId; }));
+        return state;
+      }
+      state.event = "Everyone passed — pile discarded. " + leaderP.name + " leads";
+      state.turn = state.players.findIndex(function (p) { return p.id === leaderId; });
+    } else {
+      state.event = state.players[idx].name + " passed";
+      state.turn = bluffNext(state, idx);
+    }
+    return state;
+  }
+
   })();
 }
 var SUIT_GLYPH = { S: "♠", H: "♥", D: "♦", C: "♣" };
@@ -1659,17 +1709,25 @@ function renderBluff(game) {
   var myIdx = game.players.findIndex(function (p) { return p.id === me.id; });
   $("opponents").innerHTML = game.players.map(function (p, i) {
     if (p.id === me.id) return "";
-    var cls = "opp" + (game.turn === i && game.status === "playing" ? " turn" : "");
+    var cls = "opp" + (game.turn === i && game.status === "playing" ? " turn" : "") + (p.out ? " out" : "");
     var info = playerInfo(p.id, p);
     var isOn = onlinePlayers.some(function (x) { return x.id === p.id; });
     return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id) +
-      '<div class="nm">' + esc(p.name) + '</div><div class="ct">' + p.hand.length + " cards</div></div>";
+       '<div class="nm">' + esc(p.name) + '</div><div class="ct">' + (p.out ? "✅ Safe #" + (p.finish || "") : p.hand.length + " cards") + '</div></div>';
   }).join("");
   $("event").textContent = game.event || "";
   var trickEl = $("trick"); trickEl.className = "trick";
+  var lp = game.lastPlay, rev = game.revealed;
+  var lpName = lp ? ((game.players.find(function (p) { return p.id === lp.pid; }) || {}).name || "") : "";
+  var backs = lp ? Array(lp.count).fill('<div class="pcard back">🂠</div>').join("") : "";
+  var shown = rev ? rev.cards.map(function (c) { return cardHtml(c, rev.honest ? "legal" : "thulla"); }).join("") : "";
   trickEl.innerHTML = '<div class="empty">🃏 Bluff pile: <b>' + (game.pile || []).length + " cards</b>" +
     (game.claimRank ? "<br>Claimed rank: <b>" + esc(game.claimRank) + "</b>" : "<br>No claim yet") +
-    (game.lastPlay ? "<br>Last play: " + game.lastPlay.count + " card(s) claiming " + esc(game.lastPlay.claimRank) : "") + "</div>";
+    (lp ? "<br>" + esc(lpName) + " played " + lp.count + " face-down card(s) claiming <b>" + esc(lp.claimRank) + "</b>" : "") +
+    (rev ? "<br>" + (rev.honest ? "✅ Honest!" : "🚨 Bluff caught!") + " " + esc(rev.name) + " claimed " + esc(rev.claimRank) + " — shown below. " + esc(rev.pickerName) + " picked up " + rev.pileCount + " cards" : "") +
+    "</div>" +
+    (backs ? '<div style="display:flex;gap:8px;justify-content:center;margin-top:10px;flex-wrap:wrap">' + backs + "</div>" : "") +
+    (shown ? '<div style="display:flex;gap:8px;justify-content:center;margin-top:10px;flex-wrap:wrap">' + shown + "</div>" : "");
   var myTurn = game.status === "playing" && game.turn === myIdx && !spectating;
   var turnPlayer = game.players[game.turn];
   $("turn-banner").textContent = spectating ? "👀 Watch mode — " + (turnPlayer ? turnPlayer.name + "'s turn" : "")
@@ -1677,7 +1735,7 @@ function renderBluff(game) {
     : (turnPlayer ? turnPlayer.name + "'s turn…" : "");
   var meP = game.players[myIdx];
   bluffSelected = bluffSelected.filter(function (i) { return meP && i < meP.hand.length; });
-  ($("hand-count")||{}).textContent = meP ? meP.hand.length + " cards" : "";
+  ($("hand-count")||{}).textContent = meP ? (meP.out ? "✅ Safe #" + (meP.finish || "") : meP.hand.length + " cards") : "";
   $("hand").innerHTML = spectating ? '<div class="empty">You are spectating this game</div>'
     : meP ? meP.hand.map(function (card, idx) {
         var sel = bluffSelected.indexOf(idx) !== -1 ? " selected" : "";
@@ -1974,6 +2032,7 @@ function submitMove(pid, card) {
   });
 }
 
+
 var turnWatch = { key: "", since: 0 };
 setInterval(function () {
   var banner = $("away-timer");
@@ -2023,13 +2082,17 @@ setInterval(function () {
 }, 1000);
 function renderResult(game) {
   if (game && game.type === "bluff") {
-    var w = game.players.find(function (p) { return p.id === game.winner; });
-    $("result-list").innerHTML = '<div class="result-line"><span>🥇 ' + esc(w ? w.name : "") +
-      '</span><span style="color:#ffd54d;font-weight:800">BLUFF WINNER 🏆</span></div>' +
-      game.players.filter(function (p) { return p.id !== game.winner; }).map(function (p) {
-        return '<div class="result-line"><span>' + esc(p.name) + '</span><span>' + p.hand.length + " cards left</span></div>";
-      }).join("");
+    var order = (game.finishOrder && game.finishOrder.length) ? game.finishOrder : game.players.map(function (p) { return p.id; });
+    $("result-list").innerHTML = order.map(function (pid, i) {
+      var p = game.players.find(function (x) { return x.id === pid; });
+      var last = i === order.length - 1 && order.length > 1;
+      var medal = ["🥇", "🥈", "🥉"][i] || (last ? "😄" : "✅");
+      var label = last ? "LAST" : (i === 0 ? "BLUFF WINNER 🏆" : "Safe #" + (i + 1));
+      return '<div class="result-line"><span>' + medal + " " + esc(p ? p.name : "") +
+        '</span><span style="color:#ffd54d;font-weight:800">' + label + "</span></div>";
+    }).join("");
     recordBotResult(game);
+    if (typeof stopGameSounds === "function") stopGameSounds();
     $("play-again").classList.toggle("hidden", spectating || !isHost());
     $("result-wait").classList.toggle("hidden", isHost() && !spectating);
     return;
