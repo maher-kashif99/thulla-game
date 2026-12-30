@@ -772,6 +772,9 @@ function renderOnline() {
   el.innerHTML = html;
 }
 function cleanupStaleRoom(code, r) {
+  if (r.hostId === me.id && code !== roomCode && r.status === "lobby") {
+    db.collection("rooms").doc(code).delete().catch(function () {}); return true;
+  }
   if (code === roomCode) return false;
   if (!(r.players || []).length) { db.collection("rooms").doc(code).delete().catch(function () {}); return true; }
   // Never delete a room someone is still sitting in: chat/voice do not
