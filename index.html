@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="11.6";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="11.7";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -215,7 +215,7 @@
   <button class="menu-item" id="menu-howto">📖 How to Play</button>
   <button class="menu-item" id="menu-get-apk">📥 Get APK File</button>
   <button class="menu-item" id="menu-logout">🚪 Log Out</button>
-  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v11.6</div>
+  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v11.7</div>
 </aside>
 <div class="wrap">
   <h1>♠ Thulla Game</h1>
@@ -446,7 +446,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=11.6"></script>
+<script src="game-engine.js?v=11.7"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -1323,7 +1323,7 @@ function refreshPresenceAges() {
   } else renderOnline(); // reserve-ignore minute text / last-seen age
 }
 setInterval(function () { if (me.name && !document.hidden) refreshPresenceAges(); }, 5000);
-setInterval(function(){ if (!document.hidden && me.name && Date.now() - (window._playersLiveAt || 0) > 20000) pollLobbyData(); }, 25000);
+setInterval(function(){ if (!document.hidden && me.name && Date.now() - (window._playersLiveAt || 0) > 50000) pollLobbyData(); }, 25000);
 document.addEventListener("visibilitychange", function () {
   if (!document.hidden) { heartbeat(); pollLobbyData(); pollRoom(); if (voiceOn) connectVoicePeers(); }
   else heartbeat(); // fresh timestamp before backgrounding (WhatsApp etc.)
@@ -3005,6 +3005,21 @@ function recoverMic() {
   });
 }
 window.recoverMic = recoverMic;
+function voiceBackupPoll(onSignals) {
+  // Backup signal check: every 10s until a peer is connected (a stuck peer
+  // resets after 25s, so 60s would miss it), then every 60s to save quota.
+  if (window._voiceSignalPoll) clearInterval(window._voiceSignalPoll);
+  window._voicePollLast = 0;
+  window._voiceSignalPoll = setInterval(function () {
+    if (!voiceOn || !roomCode) return;
+    var anyConnected = Object.keys(voicePeers).some(function (pid) {
+      return voicePeers[pid] && voicePeers[pid].pc && voicePeers[pid].pc.connectionState === "connected";
+    });
+    if (anyConnected && Date.now() - (window._voicePollLast || 0) < 60000) return;
+    window._voicePollLast = Date.now();
+    voiceSignalRef().where("to", "==", me.id).get({ source: "server" }).then(onSignals).catch(function () {});
+  }, 10000);
+}
 function startVoice() {
   if (voiceStarting) return;
   if (voiceOn && localStream) { recoverMic(); return; }
@@ -3045,14 +3060,9 @@ function startVoice() {
       });
     };
     if (voiceSignalUnsub) voiceSignalUnsub();
-    if (window._voiceSignalPoll) clearInterval(window._voiceSignalPoll);
     voiceSignalUnsub = voiceSignalRef().where("to", "==", me.id)
       .onSnapshot(onSignals, function () {});
-    window._voiceSignalPoll = setInterval(function () {
-      if (!voiceOn || !roomCode) return;
-      voiceSignalRef().where("to", "==", me.id).get({ source: "server" })
-        .then(onSignals).catch(function () {});
-    }, 60000);
+    voiceBackupPoll(onSignals);
     connectVoicePeers();
     toast("🎙️ Voice connected");
     renderVoice();
@@ -3078,12 +3088,8 @@ function startVoice() {
       });
     };
     if (voiceSignalUnsub) voiceSignalUnsub();
-    if (window._voiceSignalPoll) clearInterval(window._voiceSignalPoll);
     voiceSignalUnsub = voiceSignalRef().where("to", "==", me.id).onSnapshot(onSignals2, function () {});
-    window._voiceSignalPoll = setInterval(function () {
-      if (!voiceOn || !roomCode) return;
-      voiceSignalRef().where("to", "==", me.id).get({ source: "server" }).then(onSignals2).catch(function () {});
-    }, 60000);
+    voiceBackupPoll(onSignals2);
     connectVoicePeers();
     toast("🎧 Listening only — mic blocked" + (e && e.name ? " (" + e.name + ")" : "") + ". Tap Enable Mic, choose Allow in browser site settings, then retry");
     renderVoice();
@@ -3875,12 +3881,12 @@ window.thullaBack = function () {
   if (howto && !howto.classList.contains("hidden")) { howto.classList.add("hidden"); return true; }
   var bots = document.getElementById("bot-options-overlay");
   if (bots) { bots.remove(); return true; }
-  var settings = document.getElementById("screen-settings");
-  if (settings && !settings.classList.contains("hidden")) { document.getElementById("settings-back").click(); return true; }
   var shop = document.getElementById("shop-overlay");
   if (shop && shop.style.display === "block") { shop.style.display = "none"; shop.classList.remove("hidden"); return true; }
   var drawer = document.getElementById("drawer");
   if (drawer && drawer.classList.contains("open")) { if (typeof openDrawer === "function") openDrawer(false); return true; }
+  var settings = document.getElementById("screen-settings");
+  if (settings && !settings.classList.contains("hidden")) { document.getElementById("settings-back").click(); return true; }
   if (typeof roomCode !== "undefined" && roomCode) {
     if (typeof room !== "undefined" && room && room.status === "playing" && !window._backLeaveArmed) {
       window._backLeaveArmed = true; setTimeout(function(){ window._backLeaveArmed = false; }, 3000);
