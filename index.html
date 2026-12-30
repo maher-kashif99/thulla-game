@@ -293,6 +293,14 @@
       <h2>Players in room (<span id="lobby-count">0</span>/8)</h2>
       <div id="lobby-players" class="scroll-list"></div>
     </div>
+    <div class="card-box hidden" id="bluff-deck-box">
+      <h2>🃏 Bluff decks</h2>
+      <div class="empty" style="text-align:left" id="bluff-deck-note">Host chooses how many decks to play with:</div>
+      <div class="row" style="margin:8px 0">
+        <button id="bluff-deck-1" style="flex:1">1 Deck (52 cards)</button>
+        <button id="bluff-deck-2" class="secondary" style="flex:1">2 Decks (104 cards)</button>
+      </div>
+    </div>
     <div class="card-box hidden" id="requests-box">
       <h2>📩 Join requests</h2>
       <div id="requests-list"></div>
@@ -394,7 +402,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js"></script>
+<script src="game-engine.js?v=9.0"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -425,7 +433,102 @@ if (OFFLINE) {
   firebase.initializeApp(FIREBASE_CONFIG);
   db = firebase.firestore();
 }
+
 var E = window.ThullaEngine;
+/* Bluff fallback: if a cached old game-engine.js has no Bluff functions
+   (live error "E.startBluff is not a function"), define them inline so
+   Bluff start/play/challenge/pass always work. Mirrors game-engine.js. */
+if (E && typeof E.startBluff !== "function") {
+  (function () {
+    function shuffled(rng) {
+      var deck = [];
+      E.SUITS.forEach(function (su) { E.RANKS.forEach(function (r) { deck.push(su + "-" + r); }); });
+      rng = rng || Math.random;
+      for (var i = deck.length - 1; i > 0; i--) { var j = Math.floor(rng() * (i + 1)); var t = deck[i]; deck[i] = deck[j]; deck[j] = t; }
+      return deck;
+    }
+    function nextIdx(st, from) {
+      for (var step = 1; step <= st.players.length; step++) {
+        var idx = (from + step) % st.players.length;
+        if (st.players[idx].hand.length || st.pendingWin === st.players[idx].id) return idx;
+      }
+      return from;
+    }
+    function pendingWin(st, actorIdx) {
+      if (st.pendingWin && st.players[actorIdx].id !== st.pendingWin) {
+        var w = st.players.find(function (p) { return p.id === st.pendingWin; });
+        if (w && w.hand.length === 0) { st.status = "finished"; st.winner = w.id; st.finishOrder = [w.id]; st.event = w.name + " wins Bluff! 🏆"; return true; }
+      }
+      return false;
+    }
+    E.startBluff = function (players, decks, rng) {
+      if (typeof decks === "function") { rng = decks; decks = 1; }
+      decks = decks === 2 ? 2 : 1;
+      if (!players || players.length < 2 || players.length > 8) throw new Error("Bluff needs at least 2 players (max 8)");
+      var deck = shuffled(rng); if (decks === 2) deck = deck.concat(shuffled(rng));
+      var ps = players.map(function (p) { return { id: p.id, name: p.name, hand: [], out: false, finish: 0 }; });
+      deck.forEach(function (card, i) { ps[i % ps.length].hand.push(card); });
+      ps.forEach(function (p) { p.hand = E.sortHand(p.hand); });
+      return { type: "bluff", decks: decks, status: "playing", players: ps, pile: [], lastPlay: null,
+        claimRank: null, passes: 0, pendingWin: null, winner: null, bhabhi: null,
+        finishOrder: [], trick: [], lastTrick: [], turn: 0, version: Date.now(),
+        event: ps[0].name + " starts Bluff — claim a rank and play 1-4 cards face down" };
+    };
+    E.bluffPlay = function (st, pid, cards, claimRank) {
+      var idx = st.players.findIndex(function (p) { return p.id === pid; });
+      if (st.status !== "playing" || idx !== st.turn) throw new Error("Not your turn");
+      if (!cards || cards.length < 1 || cards.length > 4) throw new Error("Play 1-4 cards");
+      if (st.claimRank && claimRank !== st.claimRank) throw new Error("Claim must be " + st.claimRank);
+      if (E.RANKS.indexOf(claimRank) === -1) throw new Error("Choose a claim rank");
+      var player = st.players[idx], handCopy = player.hand.slice();
+      cards.forEach(function (c) { var ci = handCopy.indexOf(c); if (ci === -1) throw new Error("Card not in hand"); handCopy.splice(ci, 1); });
+      if (pendingWin(st, idx)) return st;
+      player.hand = handCopy;
+      st.pile = st.pile.concat(cards);
+      st.lastPlay = { pid: pid, cards: cards.slice(), claimRank: claimRank, count: cards.length };
+      st.claimRank = claimRank; st.passes = 0;
+      st.pendingWin = player.hand.length === 0 ? pid : null;
+      st.version += 1;
+      st.event = player.name + " played " + cards.length + " card(s) claiming " + claimRank;
+      st.turn = nextIdx(st, idx);
+      return st;
+    };
+    E.bluffChallenge = function (st, pid) {
+      var idx = st.players.findIndex(function (p) { return p.id === pid; });
+      if (st.status !== "playing" || idx !== st.turn) throw new Error("Not your turn");
+      if (!st.lastPlay) throw new Error("Nothing to challenge");
+      var lp = st.lastPlay;
+      var bluffer = st.players.find(function (p) { return p.id === lp.pid; });
+      var challenger = st.players[idx];
+      var honest = lp.cards.every(function (c) { return E.rankOf(c) === lp.claimRank; });
+      var picker = honest ? challenger : bluffer;
+      picker.hand = E.sortHand(picker.hand.concat(st.pile));
+      st.event = (honest ? "Honest! " : "Bluff caught! ") + bluffer.name + " claimed " + lp.claimRank +
+        " (" + lp.cards.join(", ") + "). " + picker.name + " picks up " + st.pile.length + " cards";
+      st.pile = []; st.lastPlay = null; st.claimRank = null; st.passes = 0; st.pendingWin = null;
+      st.version += 1;
+      st.turn = st.players.findIndex(function (p) { return p.id === picker.id; });
+      return st;
+    };
+    E.bluffPass = function (st, pid) {
+      var idx = st.players.findIndex(function (p) { return p.id === pid; });
+      if (st.status !== "playing" || idx !== st.turn) throw new Error("Not your turn");
+      if (!st.lastPlay) throw new Error("You must play first");
+      if (pendingWin(st, idx)) return st;
+      st.passes += 1; st.version += 1;
+      var active = st.players.filter(function (p) { return p.hand.length; }).length;
+      if (st.passes >= Math.max(1, active - 1)) {
+        var leaderId = st.lastPlay.pid;
+        var leaderP = st.players.find(function (p) { return p.id === leaderId; });
+        if (leaderP && leaderP.hand.length === 0) { st.status = "finished"; st.winner = leaderId; st.finishOrder = [leaderId]; st.event = leaderP.name + " wins Bluff! 🏆"; return st; }
+        st.event = "Everyone passed — pile discarded. " + leaderP.name + " leads";
+        st.pile = []; st.lastPlay = null; st.claimRank = null; st.passes = 0;
+        st.turn = st.players.findIndex(function (p) { return p.id === leaderId; });
+      } else { st.event = st.players[idx].name + " passed"; st.turn = nextIdx(st, idx); }
+      return st;
+    };
+  })();
+}
 var SUIT_GLYPH = { S: "♠", H: "♥", D: "♦", C: "♣" };
 var SUIT_NAME = { S: "Hukam", H: "Paan", D: "Eent", C: "Chirya" };
 
@@ -832,27 +935,86 @@ function renderOnline() {
     b.onclick = function () { sendReservation(b.getAttribute("data-reserve")); };
   });
 }
-function cleanupStaleRoom(code, r) {
-  if (r.hostId === me.id && code !== roomCode && r.status === "lobby") {
-    db.collection("rooms").doc(code).delete().catch(function () {}); return true;
-  }
-  if (code === roomCode) return false;
-  if (!(r.players || []).length) { db.collection("rooms").doc(code).delete().catch(function () {}); return true; }
-  // Never delete a room someone is still sitting in: chat/voice do not
-  // always bump updatedAt, so a waiting room looked "stale" after 10 min
-  // and any lobby visitor deleted it from under its players.
-  var dir = window.playersDir || {};
-  var someonePresent = (r.players || []).some(function (p) {
-    var info = dir[p.id];
-    return info && info.room === code && Date.now() - (info.onlineAt || 0) < 2 * 60 * 1000;
+/* Presence: a player counts as present in a room only if their heartbeat
+   is fresh (<2 min) and says they are in that room. Someone who closed
+   the app without leaving (stale player sitting in a lobby) is not. */
+function playerPresentInRoom(p, code) {
+  if (p.id === me.id) return code === roomCode;
+  var info = (window.playersDir || {})[p.id];
+  return !!(info && info.room === code && Date.now() - (info.onlineAt || 0) < 2 * 60 * 1000);
+}
+var _pruneAt = {};
+/* Remove stale (offline >2 min) players from a lobby room. Room continues
+   with remaining players; if host was removed, next player becomes host;
+   if nobody is left, room is deleted. Transaction = race-safe. */
+function pruneStalePlayers(code, r) {
+  if (!r || r.status !== "lobby") return;
+  var players = r.players || [];
+  var stale = players.filter(function (p) { return !playerPresentInRoom(p, code); });
+  if (!stale.length) return;
+  var now = Date.now();
+  if (_pruneAt[code] && now - _pruneAt[code] < 30000) return;
+  // Grace: only prune someone seen stale continuously for 30s, so a player
+  // who just joined (heartbeat not yet visible) is never kicked.
+  window._staleSeen = window._staleSeen || {};
+  var ready = stale.filter(function (p) {
+    if (p.id === me.id && code !== roomCode) return true;
+    var k = code + ":" + p.id;
+    if (!window._staleSeen[k]) { window._staleSeen[k] = now; return false; }
+    return now - window._staleSeen[k] >= 30000;
   });
-  if (someonePresent) return false;
+  players.forEach(function (p) {
+    if (playerPresentInRoom(p, code)) delete window._staleSeen[code + ":" + p.id];
+  });
+  if (!ready.length) return;
+  _pruneAt[code] = now;
+  var ref = db.collection("rooms").doc(code);
+  db.runTransaction(function (tx) {
+    return tx.get(ref).then(function (doc) {
+      if (!doc.exists) return;
+      var cur = doc.data();
+      if (cur.status !== "lobby") return;
+      var kept = (cur.players || []).filter(function (p) {
+        return ready.every(function (sp) { return sp.id !== p.id; }) || playerPresentInRoom(p, code);
+      });
+      if (kept.length === (cur.players || []).length) return;
+      if (!kept.length) { tx.delete(ref); return; }
+      var upd = { players: kept, updatedAt: Date.now() };
+      if (!kept.some(function (p) { return p.id === cur.hostId; })) {
+        upd.hostId = kept[0].id; upd.hostName = kept[0].name;
+      }
+      tx.update(ref, upd);
+    });
+  }).catch(function () {});
+}
+/* Called from lobby render: host (or first present player if host stale)
+   prunes stale lobby players so the room can start without them. */
+function pruneStaleLobbyPlayers() {
+  if (!room || room.status !== "lobby" || !roomCode || spectating || botMode) return;
+  var present = (room.players || []).filter(function (p) { return playerPresentInRoom(p, roomCode); });
+  var actor = present.some(function (p) { return p.id === room.hostId; })
+    ? room.hostId
+    : (present.map(function (p) { return p.id; }).sort()[0] || null);
+  if (actor !== me.id) return;
+  pruneStalePlayers(roomCode, room);
+}
+function cleanupStaleRoom(code, r) {
+  var players = r.players || [];
+  if (!players.length) { db.collection("rooms").doc(code).delete().catch(function () {}); return true; }
+  var someonePresent = players.some(function (p) { return playerPresentInRoom(p, code); });
   var last = r.updatedAt || r.createdAt || 0;
-  var limit = 30 * 60 * 1000; // stale after 30 minutes without activity
-  if (last > 0 && Date.now() - last > limit) {
-    db.collection("rooms").doc(code).delete().catch(function () {});
-    return true;
+  if (!someonePresent) {
+    // All humans inactive/left: end the room. Bots must never keep a
+    // game going on their own. 2-min grace covers join/heartbeat lag.
+    if (last > 0 && Date.now() - last > 2 * 60 * 1000) {
+      db.collection("rooms").doc(code).delete().catch(function () {});
+      return true;
+    }
+    return false;
   }
+  // Someone is here: room continues (even if host left — host transfers
+  // on leave/prune). Just remove stale lobby sitters.
+  if (code !== roomCode) pruneStalePlayers(code, r);
   return false;
 }
 function renderRooms() {
@@ -1045,7 +1207,7 @@ function createRoom() {
       return tx.get(ref).then(function (doc) {
         if (doc.exists) throw new Error("code-taken");
         tx.set(ref, {
-          hostId: me.id, hostName: me.name, status: "lobby", private: !!window.selectedPrivate, gameType: window.selectedGameType || "thulla",
+          hostId: me.id, hostName: me.name, status: "lobby", private: !!window.selectedPrivate, gameType: window.selectedGameType || "thulla", bluffDecks: 1,
           players: [{ id: me.id, name: me.name, username: me.username, photo: me.photo || "" }],
           game: null, createdAt: Date.now(), updatedAt: Date.now()
         });
@@ -1058,7 +1220,7 @@ function createRoom() {
   roomCode = makeCode(); window._roomCreatedAt = Date.now();
   var createdCode = roomCode;
   db.collection("rooms").doc(createdCode).set({
-    hostId: me.id, hostName: me.name, status: "lobby", private: !!window.selectedPrivate, gameType: window.selectedGameType || "thulla",
+    hostId: me.id, hostName: me.name, status: "lobby", private: !!window.selectedPrivate, gameType: window.selectedGameType || "thulla", bluffDecks: 1,
     players: [{ id: me.id, name: me.name, username: me.username, photo: me.photo || "" }],
     game: null, createdAt: Date.now(), updatedAt: Date.now()
   }).then(function () { roomCode = createdCode; enterRoom(); heartbeat(); })
@@ -1098,7 +1260,9 @@ function enterRoom() {
     var fresh = doc.data();
     if (room && fresh.status === room.status &&
         JSON.stringify(fresh.game || null) === JSON.stringify(room.game || null) &&
-        JSON.stringify(fresh.players || []) === JSON.stringify(room.players || [])) {
+        JSON.stringify(fresh.players || []) === JSON.stringify(room.players || []) &&
+        (fresh.bluffDecks || 1) === (room.bluffDecks || 1) &&
+        fresh.hostId === room.hostId) {
       room.emoji = fresh.emoji; room.chat = fresh.chat;
       wireEmojiChat(); renderChat();
       if (room.emoji && room.emoji.at > lastEmojiAt) {
@@ -1277,7 +1441,23 @@ function renderRoom() {
     $("start-game").textContent = room.players.length < 2
       ? "Start Game (need 1 more)" : "Start Game (" + room.players.length + " players)";
     $("lobby-wait").classList.toggle("hidden", isHost());
+    var deckBox = $("bluff-deck-box");
+    if (deckBox) {
+      var isBluff = room.gameType === "bluff";
+      deckBox.classList.toggle("hidden", !isBluff);
+      if (isBluff) {
+        var decks = room.bluffDecks === 2 ? 2 : 1;
+        $("bluff-deck-1").className = decks === 1 ? "" : "secondary";
+        $("bluff-deck-2").className = decks === 2 ? "" : "secondary";
+        $("bluff-deck-1").disabled = !isHost();
+        $("bluff-deck-2").disabled = !isHost();
+        $("bluff-deck-note").textContent = isHost()
+          ? "Host chooses how many decks to play with:"
+          : "Host selected " + decks + (decks === 1 ? " deck (52 cards)" : " decks (104 cards)");
+      }
+    }
     renderInviteList(); renderJoinRequests(); connectVoicePeers();
+    pruneStaleLobbyPlayers();
   } else if (room.status === "playing" && room.game) {
     if (!prevGameSnap) soundShuffle();
     gameSounds(room.game);
@@ -1301,8 +1481,8 @@ function startGame() {
       var r = doc.data();
       if (r.hostId !== me.id) throw new Error("Only the host can start");
       if (r.status !== "lobby") throw new Error("already-started");
-      if ((r.players || []).length < 2) throw new Error("Wait — only " + (r.players || []).length + " player in room");
-      var game = (r.gameType === "bluff") ? E.startBluff(r.players) : E.startGame(r.players);
+      if ((r.players || []).length < 2) throw new Error((r.gameType === "bluff" ? "Bluff" : "Thulla") + " needs at least 2 players — wait for 1 more");
+      var game = (r.gameType === "bluff") ? E.startBluff(r.players, r.bluffDecks === 2 ? 2 : 1) : E.startGame(r.players);
       if (r.game && game.version <= r.game.version) game.version = r.game.version + 1000;
       tx.update(ref, { status: "playing", game: game, updatedAt: Date.now() });
     });
@@ -1327,7 +1507,7 @@ function playAgain() {
       if (r.hostId !== me.id) throw new Error("Only the host can restart");
       if (r.status !== "finished") throw new Error("already-started");
       if ((r.players || []).length < 2) throw new Error("At least 2 players are needed to play again");
-      var game = (r.gameType === "bluff") ? E.startBluff(r.players) : E.startGame(r.players);
+      var game = (r.gameType === "bluff") ? E.startBluff(r.players, r.bluffDecks === 2 ? 2 : 1) : E.startGame(r.players);
       if (r.game && game.version <= r.game.version) game.version = r.game.version + 1000;
       tx.update(ref, { status: "playing", game: game, updatedAt: Date.now() });
     });
@@ -1752,6 +1932,13 @@ setInterval(function () {
   if (banner) {
     banner.classList.remove("hidden");
     banner.textContent = "⏳ " + turnPlayer.name + " is away — bot will play in " + left + "s";
+  }
+  // Bot is only temporary cover: if the away player has been offline
+  // over 5 minutes, bots stop playing in their place.
+  var awaySince = dir && dir.onlineAt ? Date.now() - dir.onlineAt : 0;
+  if (!inRoom && awaySince > 5 * 60 * 1000) {
+    if (banner) banner.textContent = "⏳ " + turnPlayer.name + " has left — waiting for players. Bot will not keep playing.";
+    return;
   }
   if (left <= 0) {
     if (Date.now() < thullaLockUntil) return; // retry next tick, keep turnWatch
@@ -2299,6 +2486,14 @@ $("speaker-btn-lobby").onclick = toggleSpeaker;
 $("speaker-btn-game").onclick = toggleSpeaker;
 $("join-room").onclick = function () { joinRoom($("join-code").value); };
 $("start-game").onclick = startGame;
+function setBluffDecks(n) {
+  if (!roomCode || !isHost() || !room || room.status !== "lobby" || room.gameType !== "bluff") return;
+  db.collection("rooms").doc(roomCode).update({ bluffDecks: n, updatedAt: Date.now() })
+    .then(function () { toast(n === 2 ? "2 decks (104 cards) selected" : "1 deck (52 cards) selected"); })
+    .catch(function () { toast("Could not save deck choice. Check internet."); });
+}
+$("bluff-deck-1").onclick = function () { setBluffDecks(1); };
+$("bluff-deck-2").onclick = function () { setBluffDecks(2); };
 $("play-again").onclick = playAgain;
 $("menu-logout").onclick = function () {
   openDrawer(false);
