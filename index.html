@@ -957,7 +957,7 @@ function createRoom() {
   invitedIds = {};
   var tries = 0;
   var attempt = function () {
-    roomCode = makeCode();
+    if (tries > 0) roomCode = makeCode();
     var ref = db.collection("rooms").doc(roomCode);
     // Transactional claim: get-then-set could overwrite another room that
     // claimed the same code at the same moment.
@@ -975,7 +975,7 @@ function createRoom() {
       throw e;
     });
   };
-  attempt().then(function () { enterRoom(); heartbeat(); })
+  roomCode = makeCode(); enterRoom(); heartbeat(); attempt().then(function () {})
     .catch(function () { toast("Could not create room. Check internet."); roomCode = null; })
     .finally(function () { busy.create = false; $("create-room").disabled = false; });
 }
