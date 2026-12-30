@@ -978,7 +978,13 @@ function createRoom() {
       throw e;
     });
   };
-  roomCode = makeCode(); window._roomCreatedAt = Date.now(); enterRoom(); heartbeat(); attempt().then(function () {})
+  roomCode = makeCode(); window._roomCreatedAt = Date.now();
+  var createdCode = roomCode;
+  db.collection("rooms").doc(createdCode).set({
+    hostId: me.id, hostName: me.name, status: "lobby",
+    players: [{ id: me.id, name: me.name, username: me.username, photo: me.photo || "" }],
+    game: null, createdAt: Date.now(), updatedAt: Date.now()
+  }).then(function () { roomCode = createdCode; enterRoom(); heartbeat(); })
     .catch(function () { toast("Could not create room. Check internet."); roomCode = null; })
     .finally(function () { busy.create = false; $("create-room").disabled = false; });
 }
