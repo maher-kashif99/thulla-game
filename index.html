@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="10.5";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="10.6";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -186,7 +186,7 @@
     <h3 style="color:#ffd54d;margin:12px 0 6px">♠ Thulla (Bhabhi)</h3>
     <p style="line-height:1.55;margin:0">Ace of Spades leads the first trick. Follow the led suit if you can. If you cannot follow suit, that is <b>Thulla</b> — the trick ends and the highest card of the led suit picks up all the cards. Clean tricks go to waste. Empty your hand to get safe. The last player holding cards is <b>Bhabhi</b>!</p>
     <h3 style="color:#ffd54d;margin:16px 0 6px">🃏 Bluff</h3>
-    <p style="line-height:1.55;margin:0">Play 1–4 cards face down and claim a rank (for example, “two Kings”). The next player may play the same claim, pass, or <b>Challenge</b>. If the claim was a bluff, the bluffer picks up the pile; if it was honest, the challenger picks up the pile. First to empty their hand wins.</p>
+    <p style="line-height:1.55;margin:0">2–8 players. The host chooses 1 deck (52 cards) or 2 decks (104 cards). Play 1–4 cards face down and claim a rank (for example, “two Kings”). Turns go in order; the next player may play the same claim, pass, or <b>Challenge (Show)</b>. If the bluff is caught, the bluffer picks up the pile and the challenger starts the next round. If the claim was honest, the challenger picks up the pile and the thrower starts again. Empty hands are ranked safe one by one until one player remains last.</p>
     <div style="text-align:center;margin-top:18px"><button id="howto-ok" style="width:auto;padding:11px 30px">Got it!</button></div>
   </div>
 </div>
@@ -285,6 +285,10 @@
       <div class="row" style="margin:8px 0">
         <button id="bot-game-thulla" style="flex:1">♠ Thulla</button>
         <button id="bot-game-bluff" class="secondary" style="flex:1">🃏 Bluff</button>
+      </div>
+      <div class="row hidden" id="bot-deck-row" style="margin:8px 0">
+        <button id="bot-deck-1" style="flex:1">1 Deck (52)</button>
+        <button id="bot-deck-2" class="secondary" style="flex:1">2 Decks (104)</button>
       </div>
       <div class="row" id="bot-count-row" style="margin:10px 0"></div>
       <div class="row" id="bot-level-row" style="margin:10px 0"></div>
@@ -436,7 +440,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=10.5"></script>
+<script src="game-engine.js?v=10.6"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -1916,6 +1920,11 @@ function soundThulla() {
   playThullaVoice();
   try { thullaAudioEl.onended = function () { thullaLockUntil = 0; }; } catch (e) {}
 }
+function soundBluffShow(honest) {
+  // Slow, simple, low-volume tone — no loud voice on Bluff show.
+  if (honest) { tone(392, 392, 0.4, "sine", 0.05, 0); tone(523, 523, 0.45, "sine", 0.045, 0.22); }
+  else { tone(330, 294, 0.45, "sine", 0.05, 0); tone(262, 262, 0.5, "sine", 0.045, 0.25); }
+}
 function soundWin() {
   [523, 659, 784, 1046].forEach(function (f, i) { tone(f, f, 0.22, "triangle", 0.16, i * 0.14); });
 }
@@ -1925,8 +1934,8 @@ function gameSounds(game) {
   var snap = { version: game.version, trick: game.trick.length, status: game.status, event: game.event || "" };
   if (prevGameSnap && snap.version !== prevGameSnap.version) {
     if (game.type === "bluff" && game.revealed) {
-      // Show/challenge reveal (honest or caught): play the new voice.
-      playThullaVoice();
+      // Show/challenge reveal: soft low tone only (Kashif: voice too loud/harsh).
+      soundBluffShow(!!game.revealed.honest);
     }
     else if (snap.event.indexOf("Thulla!") === 0) {
       var wait = game.status === "finished" ? 0 : Math.max(0, (game.thullaAt || Date.now()) + 2000 - Date.now());
@@ -2172,7 +2181,7 @@ function startBotGame() {
   roomCode = "BOTS";
   var botGameType = window.botGameType === "bluff" ? "bluff" : "thulla";
   room = { status: "playing", hostId: me.id, hostName: me.name, gameType: botGameType,
-           players: players, game: botGameType === "bluff" ? E.startBluff(players, 1) : E.startGame(players) };
+           players: players, game: botGameType === "bluff" ? E.startBluff(players.slice(0, 8), window.botBluffDecks === 2 ? 2 : 1) : E.startGame(players) };
   prevGameSnap = null;
   renderRoom();
   scheduleBots();
@@ -3010,11 +3019,21 @@ $("invite-decline").onclick = function () {
     });
   }
   window.botGameType = localStorage.getItem("thulla-bot-game") || "thulla";
+window.botBluffDecks = localStorage.getItem("thulla-bot-bluff-decks") === "2" ? 2 : 1;
 function renderBotGameSelect() {
   $("bot-game-thulla").className = window.botGameType === "thulla" ? "" : "secondary";
   $("bot-game-bluff").className = window.botGameType === "bluff" ? "" : "secondary";
   $("bot-game-thulla").style.flex = "1"; $("bot-game-bluff").style.flex = "1";
+  var dr = $("bot-deck-row");
+  if (dr) {
+    dr.classList.toggle("hidden", window.botGameType !== "bluff");
+    $("bot-deck-1").className = window.botBluffDecks === 1 ? "" : "secondary";
+    $("bot-deck-2").className = window.botBluffDecks === 2 ? "" : "secondary";
+    $("bot-deck-1").style.flex = "1"; $("bot-deck-2").style.flex = "1";
+  }
 }
+$("bot-deck-1").onclick = function () { window.botBluffDecks = 1; localStorage.setItem("thulla-bot-bluff-decks", "1"); renderBotGameSelect(); };
+$("bot-deck-2").onclick = function () { window.botBluffDecks = 2; localStorage.setItem("thulla-bot-bluff-decks", "2"); renderBotGameSelect(); };
 $("bot-game-thulla").onclick = function () { window.botGameType = "thulla"; localStorage.setItem("thulla-bot-game", "thulla"); renderBotGameSelect(); };
 $("bot-game-bluff").onclick = function () { window.botGameType = "bluff"; localStorage.setItem("thulla-bot-game", "bluff"); renderBotGameSelect(); };
 renderBotGameSelect();
