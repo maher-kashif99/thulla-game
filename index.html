@@ -269,8 +269,8 @@
         <button id="room-private" class="secondary" style="flex:1">🔒 Private Room</button>
       </div>
       <div class="empty" id="room-type-note" style="text-align:left">Open room will show in the Open rooms list.</div>
+      <div style="text-align:center;margin-top:12px"><button id="create-room" style="width:auto;padding:12px 28px">Create Room</button></div>
     </div>
-    <button id="create-room">Create Room</button>
     <div class="card-box">
       <h2>Join with invite code</h2>
       <input type="text" id="join-code" class="code" placeholder="CODE" maxlength="6">
@@ -2766,7 +2766,7 @@ else if (me.username) {
   var box = document.createElement("div");
   box.className = "card-box";
   box.innerHTML = '<h2>👀 Live games</h2><div id="live-games-list" class="scroll-list"></div>';
-  $("create-room").before(box);
+  $("create-room").closest(".card-box").after(box);
   renderLiveGames();
 
   /* 4. Starting a bot game while in an online room mixed the two games */
