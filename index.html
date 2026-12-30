@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="9.9";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="10.0";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -429,7 +429,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=9.9"></script>
+<script src="game-engine.js?v=10.0"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -711,7 +711,7 @@ function heartbeat() {
 }
 setInterval(heartbeat, 30000);
 function markOfflineNow() {
-  if (me.name && !OFFLINE) db.collection("players").doc(me.id).set({ onlineAt: 0 }, { merge: true }).catch(function () {});
+  if (me.name && !OFFLINE) db.collection("players").doc(me.id).set({ onlineAt: 0, room: "", voice: "" }, { merge: true }).catch(function () {});
 }
 window.addEventListener("beforeunload", markOfflineNow);
 window.addEventListener("pagehide", markOfflineNow);
@@ -2361,9 +2361,9 @@ function startVoice() {
   var voiceRoom = roomCode;
   var attempt = ++voiceAttempt;
   voiceStarting = true;
-  // Only this attempt may clear the flag: an old timer clearing a newer
-  // attempt let two getUserMedia calls run in parallel and leak listeners.
-  setTimeout(function () { if (attempt === voiceAttempt) voiceStarting = false; }, 10000);
+  // No timeout reset: while mic permission is pending this attempt owns the
+  // flag, so a second startVoice() cannot run in parallel. It is cleared
+  // only when this attempt settles (success, failure, or stopVoice()).
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     voiceStarting = false;
     toast("Microphone is not supported on this device"); return;
@@ -2371,6 +2371,7 @@ function startVoice() {
   (window._iosMicStream && window._iosMicStream.getAudioTracks().some(function(t){return t.readyState==="live";}) ? Promise.resolve(window._iosMicStream) : (window._iosMicStream = null, navigator.mediaDevices.getUserMedia({ audio: {
     echoCancellation: true, noiseSuppression: true, autoGainControl: true } }))).then(function (stream) {
     if (attempt !== voiceAttempt || roomCode !== voiceRoom || botMode || spectating) {
+      if (attempt === voiceAttempt) voiceStarting = false;
       stream.getTracks().forEach(function (t) { t.stop(); });
       return;
     }
@@ -2402,7 +2403,10 @@ function startVoice() {
     renderVoice();
   }).catch(function (e) {
     // Listen-only mode: join voice without mic so others can still be heard
-    if (attempt !== voiceAttempt || roomCode !== voiceRoom || botMode || spectating) return;
+    if (attempt !== voiceAttempt || roomCode !== voiceRoom || botMode || spectating) {
+      if (attempt === voiceAttempt) voiceStarting = false;
+      return;
+    }
     voiceStarting = false;
     localStream = null; voiceOn = true; micOn = false;
     heartbeat();
@@ -2824,15 +2828,33 @@ function renderShop() {
   }
   document.querySelectorAll("[data-shop]").forEach(function (b) {
     b.onclick = function () {
+      if (window._shopBusy) return;
       var it = SHOP_ITEMS.find(function (x) { return x.id === b.getAttribute("data-shop"); });
       var shop2 = shopState(), st2 = botStats();
-      if (!shop2[it.id]) {
-        if ((st2.points || 0) < it.price) { toast("Not enough points. Win more games!"); return; }
-        st2.points -= it.price; localStorage.setItem(statsKey(), JSON.stringify(st2));
-        db.collection("players").doc(me.id).set({ stats: st2 }, { merge: true }).catch(function () {});
-        shop2[it.id] = true; toast("Purchased: " + it.name + " 🎉");
-      }
-      shop2.equipped = it.id; saveShop(shop2); renderStats(); renderShop(); applyShopStyle(); renderMyProfile(); toast("Applied: " + it.name + " ✓");
+      var buying = !shop2[it.id];
+      if (buying && (st2.points || 0) < it.price) { toast("Not enough points. Win more games!"); return; }
+      var prevStats = localStorage.getItem(statsKey()), prevShop = localStorage.getItem(shopKey());
+      if (buying) { st2.points -= it.price; shop2[it.id] = true; }
+      shop2.equipped = it.id;
+      localStorage.setItem(statsKey(), JSON.stringify(st2));
+      localStorage.setItem(shopKey(), JSON.stringify(shop2));
+      window._lastEquippedSync = it.id; // single write below covers equipped too
+      renderStats(); renderShop(); applyShopStyle(); renderMyProfile();
+      toast(buying ? "Purchased & Applied: " + it.name + " 🎉" : "Applied: " + it.name + " ✓");
+      if (!me.id || !me.username) return;
+      window._shopBusy = true;
+      // One atomic Firestore write: points + ownership + equipped together.
+      db.collection("players").doc(me.id).set({ stats: st2, shop: shop2, equipped: it.id }, { merge: true })
+        .then(function () { window._shopBusy = false; })
+        .catch(function () {
+          window._shopBusy = false;
+          // Roll back local state so points/item never diverge from server.
+          if (prevStats === null) localStorage.removeItem(statsKey()); else localStorage.setItem(statsKey(), prevStats);
+          if (prevShop === null) localStorage.removeItem(shopKey()); else localStorage.setItem(shopKey(), prevShop);
+          window._lastEquippedSync = shopState().equipped || "";
+          renderStats(); renderShop(); applyShopStyle(); renderMyProfile();
+          toast("Purchase failed — points restored. Please try again.");
+        });
     };
   });
 }
