@@ -497,7 +497,7 @@ if (!me.id) {
 }
 var roomCode = null, room = null, roomUnsub = null;
 var onlinePlayers = [], allPlayers = [], openRooms = [], currentInvite = null;
-var invitedIds = {}; var requestedRooms = {}; var joinRequests = [];
+var invitedIds = {}; var requestedRooms = {}; var joinRequests = []; var reservedIds = {};
 var botMode = false, botCount = 3, botTimer = null;
 var liveGames = [], spectating = false;
 var busy = {};
@@ -591,15 +591,16 @@ function listenLobbyData() {
     snap.forEach(function (d) {
       var inv = d.data();
       if (inv.status !== "pending") return;
-      if (Date.now() - (inv.createdAt || 0) > 30 * 60 * 1000) {
+      var expiresAt = inv.expiresAt || ((inv.createdAt || 0) + 10000);
+      if (Date.now() > expiresAt) {
         db.collection("invites").doc(d.id).update({ status: "expired" }).catch(function () {});
         return;
       }
-      pending[d.id] = { id: d.id, roomCode: inv.roomCode, fromName: inv.fromName || "A friend", createdAt: inv.createdAt || 0 };
+      pending[d.id] = { id: d.id, roomCode: inv.roomCode || "", fromName: inv.fromName || "A friend", createdAt: inv.createdAt || 0, expiresAt: expiresAt, type: inv.type || "invite" };
       window._notifiedInvites = window._notifiedInvites || {};
       if (!window._notifiedInvites[d.id]) {
         window._notifiedInvites[d.id] = true;
-        notify("Thulla Game", pending[d.id].fromName + " invited you to a room 🎴");
+        notify("Thulla Game", pending[d.id].type === "reservation" ? pending[d.id].fromName + " is waiting for you 🎴" : pending[d.id].fromName + " invited you to a room 🎴");
       }
     });
     window._pendingInvites = pending;
@@ -612,15 +613,39 @@ function listenLobbyData() {
 }
 function showNextInvite() {
   if (currentInvite) return;
-  if (roomCode && !botMode && !spectating) return;
+  var now = Date.now();
   var list = Object.keys(window._pendingInvites || {})
     .map(function (id) { return window._pendingInvites[id]; })
-    .filter(function (inv) { return Date.now() - inv.createdAt < 5 * 60 * 1000; })
+    .filter(function (inv) { return now < (inv.expiresAt || inv.createdAt + 10000); })
+    // Regular invites wait until you are out of a room; a reservation is
+    // meant for someone already in a room, so it shows right away.
+    .filter(function (inv) { return inv.type === "reservation" || !(roomCode && !botMode && !spectating); })
     .sort(function (a, b) { return a.createdAt - b.createdAt; });
   if (!list.length) return;
   currentInvite = list[0];
-  $("invite-text").textContent = currentInvite.fromName + " invited you to play Thulla!";
+  if (currentInvite.type === "reservation") {
+    $("invite-text").textContent = currentInvite.fromName + " is waiting for you and wants to play with you!";
+    $("invite-accept").textContent = currentInvite.roomCode ? "Leave & Join" : "Leave Room";
+    $("invite-decline").textContent = "Ignore";
+  } else {
+    $("invite-text").textContent = currentInvite.fromName + " invited you to play Thulla!";
+    $("invite-accept").textContent = "Join Room";
+    $("invite-decline").textContent = "Decline";
+  }
   $("invite-pop").classList.remove("hidden");
+  // Auto-dismiss when the 10-second invite expires.
+  var shownId = currentInvite.id;
+  var waitMs = Math.max(0, (currentInvite.expiresAt || now + 10000) - now);
+  setTimeout(function () {
+    if (currentInvite && currentInvite.id === shownId) {
+      db.collection("invites").doc(shownId).update({ status: "expired" }).catch(function () {});
+      if (window._pendingInvites) delete window._pendingInvites[shownId];
+      currentInvite = null;
+      $("invite-pop").classList.add("hidden");
+      toast("Invite expired");
+      showNextInvite();
+    }
+  }, waitMs);
 }
 
 var prevOnlineIds = null;
@@ -762,7 +787,7 @@ function renderOnline() {
   var key = Object.keys(playersDir).sort().map(function (id) {
     var p = playersDir[id];
     var onlineNow = Date.now() - (p.onlineAt || 0) < 90000;
-    return id + ":" + (onlineNow ? 1 : Math.floor((Date.now() - (p.onlineAt || 0)) / 60000));
+    return id + ":" + (onlineNow ? 1 : Math.floor((Date.now() - (p.onlineAt || 0)) / 60000)) + ":" + (p.room || "") + ":" + (reservedIds[id] ? 1 : 0);
   }).join("|");
   if (key === lastOnlineKey) return;
   lastOnlineKey = key;
@@ -785,10 +810,15 @@ function renderOnline() {
     var status = p.online
       ? '<span class="status-text on">🟢 Online' + (p.room ? " — in a room" : "") + "</span>"
       : '<span class="status-text off">⚪ Offline — last seen ' + lastSeenText(p.onlineAt) + "</span>";
+    var reserveBtn = (p.online && p.room && p.room !== roomCode)
+      ? '<button class="small" style="margin-left:auto" data-reserve="' + p.id + '"' +
+        (reservedIds[p.id] ? " disabled" : "") + ">" +
+        (reservedIds[p.id] ? "Reserved ✓" : "Reserve") + "</button>"
+      : "";
     return '<div class="player-line">' + avatarPresenceHtml(p.name, p.photo, p.online) +
       "<span>" + esc(p.name) +
       (p.username ? ' <span class="uname">@' + esc(p.username) + "</span>" : "") +
-      "<br>" + status + "</span></div>";
+      "<br>" + status + "</span>" + reserveBtn + "</div>";
   }
   var online = allPlayers.filter(function (p) { return p.online; });
   var offline = allPlayers.filter(function (p) { return !p.online; });
@@ -798,6 +828,9 @@ function renderOnline() {
   if (offline.length) html += '<div class="section-label">⚪ Offline (' + offline.length + ")</div>" +
     offline.map(line).join("");
   el.innerHTML = html;
+  el.querySelectorAll("[data-reserve]").forEach(function (b) {
+    b.onclick = function () { sendReservation(b.getAttribute("data-reserve")); };
+  });
 }
 function cleanupStaleRoom(code, r) {
   if (r.hostId === me.id && code !== roomCode && r.status === "lobby") {
@@ -897,19 +930,35 @@ function renderInviteList() {
 function sendInvite(toId) {
   invitedIds[toId] = true; renderInviteList();
   db.collection("invites").add({
-    toId: toId, fromId: me.id, fromName: me.name,
-    roomCode: roomCode, status: "pending", createdAt: Date.now()
+    toId: toId, fromId: me.id, fromName: me.name, type: "invite",
+    roomCode: roomCode, status: "pending", createdAt: Date.now(),
+    expiresAt: Date.now() + 10000
   }).then(function () {
-    toast("Invite sent");
-    // Let the host invite again if it is declined/ignored, instead of the
-    // button staying "Invited" for the whole room session.
-    setTimeout(function () { delete invitedIds[toId]; renderInviteList(); }, 60000);
+    toast("Invite sent — expires in 10 seconds");
+    // Invite expires after 10 seconds; then the host can invite again.
+    setTimeout(function () { delete invitedIds[toId]; renderInviteList(); }, 10000);
   }).catch(function () {
     toast("Invite failed, try again");
     delete invitedIds[toId]; renderInviteList();
   });
 }
 
+
+function sendReservation(toId) {
+  if (reservedIds[toId]) return;
+  reservedIds[toId] = true; lastOnlineKey = ""; renderOnline();
+  db.collection("invites").add({
+    toId: toId, fromId: me.id, fromName: me.name, type: "reservation",
+    roomCode: (roomCode && !botMode && !spectating) ? roomCode : "",
+    status: "pending", createdAt: Date.now(), expiresAt: Date.now() + 10000
+  }).then(function () {
+    toast("Reservation sent — expires in 10 seconds");
+    setTimeout(function () { delete reservedIds[toId]; lastOnlineKey = ""; renderOnline(); }, 10000);
+  }).catch(function () {
+    toast("Reservation failed, try again");
+    delete reservedIds[toId]; lastOnlineKey = ""; renderOnline();
+  });
+}
 
 function sendJoinRequest(code, hostId) {
   if (hostId === me.id) { joinRoom(code); return; }
@@ -2284,9 +2333,16 @@ $("share-code").onclick = function () {
 $("invite-accept").onclick = function () {
   $("invite-pop").classList.add("hidden");
   if (currentInvite) {
-    db.collection("invites").doc(currentInvite.id).update({ status: "accepted" }).catch(function () {});
-    if (window._pendingInvites) delete window._pendingInvites[currentInvite.id];
-    joinRoom(currentInvite.roomCode); currentInvite = null;
+    var inv = currentInvite; currentInvite = null;
+    db.collection("invites").doc(inv.id).update({ status: "accepted" }).catch(function () {});
+    if (window._pendingInvites) delete window._pendingInvites[inv.id];
+    if (inv.type === "reservation") {
+      if (roomCode || botMode || spectating) leaveRoom(true);
+      if (inv.roomCode) setTimeout(function () { joinRoom(inv.roomCode); }, 300);
+      else toast(inv.fromName + " is waiting for you");
+    } else {
+      joinRoom(inv.roomCode);
+    }
   }
 };
 $("invite-decline").onclick = function () {
