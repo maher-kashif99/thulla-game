@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="11.4";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="11.5";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -211,7 +211,7 @@
   <button class="menu-item" id="menu-howto">📖 How to Play</button>
   <button class="menu-item" id="menu-get-apk">📥 Get APK File</button>
   <button class="menu-item" id="menu-logout">🚪 Log Out</button>
-  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v11.4</div>
+  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v11.5</div>
 </aside>
 <div class="wrap">
   <h1>♠ Thulla Game</h1>
@@ -442,7 +442,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=11.4"></script>
+<script src="game-engine.js?v=11.5"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -947,7 +947,7 @@ function cardHtml(card, extraClass) {
 }
 
 /* ---------- presence ---------- */
-var ONLINE_WINDOW_MS = 45000;
+var ONLINE_WINDOW_MS = 100000;
 var RESERVE_IGNORE_MS = 10 * 60 * 1000;
 function isFreshOnline(onlineAt, now) {
   var age = (now || Date.now()) - (onlineAt || 0);
@@ -982,7 +982,7 @@ function heartbeat() {
     voice: (voiceOn && roomCode && !botMode) ? roomCode : ""
   }, { merge: true }).catch(function () {});
 }
-setInterval(heartbeat, 15000);
+setInterval(heartbeat, 45000);
 function markOfflineNow() {
   if (me.name && !OFFLINE) db.collection("players").doc(me.id).set({ onlineAt: 0, room: "", voice: "" }, { merge: true }).catch(function () {});
 }
@@ -1285,7 +1285,7 @@ function resyncRoomFromServer(code) {
     return false;
   });
 }
-setInterval(pollRoom, 2500);
+setInterval(pollRoom, 15000); // backup only; onSnapshot is live
 function refreshPresenceAges() {
   var now = Date.now(), changed = false;
   allPlayers.forEach(function (p) {
@@ -1305,7 +1305,7 @@ function refreshPresenceAges() {
   } else renderOnline(); // reserve-ignore minute text / last-seen age
 }
 setInterval(function () { if (me.name && !document.hidden) refreshPresenceAges(); }, 5000);
-setInterval(function(){ if (!document.hidden && me.name) pollLobbyData(); }, 15000);
+setInterval(function(){ if (!document.hidden && me.name) pollLobbyData(); }, 120000);
 document.addEventListener("visibilitychange", function () {
   if (!document.hidden) { heartbeat(); pollLobbyData(); pollRoom(); if (voiceOn) connectVoicePeers(); }
   else heartbeat(); // fresh timestamp before backgrounding (WhatsApp etc.)
@@ -2619,7 +2619,7 @@ setInterval(function () {
   var turnPlayer = g.players[g.turn];
   var inRoom = (room.players || []).some(function (p) { return p.id === turnPlayer.id; });
   var dir = (window.playersDir || {})[turnPlayer.id];
-  var offline = dir && (Date.now() - (dir.onlineAt || 0) > 45000);
+  var offline = dir && (Date.now() - (dir.onlineAt || 0) > ONLINE_WINDOW_MS);
   var away = !inRoom || offline;
   if (!away || turnPlayer.id === me.id) {
     turnWatch = { key: "", since: 0 };
@@ -3031,7 +3031,7 @@ function startVoice() {
       if (!voiceOn || !roomCode) return;
       voiceSignalRef().where("to", "==", me.id).get({ source: "server" })
         .then(onSignals).catch(function () {});
-    }, 10000);
+    }, 60000);
     connectVoicePeers();
     toast("🎙️ Voice connected");
     renderVoice();
@@ -3062,7 +3062,7 @@ function startVoice() {
     window._voiceSignalPoll = setInterval(function () {
       if (!voiceOn || !roomCode) return;
       voiceSignalRef().where("to", "==", me.id).get({ source: "server" }).then(onSignals2).catch(function () {});
-    }, 10000);
+    }, 60000);
     connectVoicePeers();
     toast("🎧 Listening only — mic blocked" + (e && e.name ? " (" + e.name + ")" : "") + ". Tap Enable Mic, choose Allow in browser site settings, then retry");
     renderVoice();
