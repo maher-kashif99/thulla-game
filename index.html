@@ -117,6 +117,8 @@
     pointer-events:none; animation:floatUp 2.2s ease forwards; text-align:center; }
   .float-emoji .who { display:block; font-size:14px; font-weight:800; color:#ffd54d;
     text-shadow:0 2px 6px #000; }
+  @keyframes modalPop { 0% { transform:scale(.85) translateY(24px); opacity:0; } 100% { transform:scale(1) translateY(0); opacity:1; } }
+  .howto-card { animation: modalPop .28s ease-out; }
   @keyframes floatUp { 0% { transform:translate(-50%,30px) scale(.6); opacity:0; }
     20% { opacity:1; transform:translate(-50%,0) scale(1.15); }
     100% { transform:translate(-50%,-150px) scale(1); opacity:0; } }
@@ -162,6 +164,17 @@
 </head>
 <body>
 <button class="menu-btn" id="menu-btn" aria-label="Menu">☰</button>
+<div id="howto-overlay" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:96;display:flex;align-items:center;justify-content:center;padding:18px">
+  <div class="howto-card" style="background:linear-gradient(160deg,#14532d,#052e16);border:2px solid #ffd54d;border-radius:20px;max-width:440px;width:100%;max-height:86vh;overflow:auto;padding:22px;color:#fff;position:relative;box-shadow:0 18px 50px rgba(0,0,0,.6)">
+    <button id="howto-close" aria-label="Close" style="position:absolute;top:10px;right:10px;width:38px;height:38px;border-radius:50%;padding:0;font-size:18px">✕</button>
+    <h2 style="color:#ffd54d;margin:0 40px 14px 0">📖 How to Play</h2>
+    <h3 style="color:#ffd54d;margin:12px 0 6px">♠ Thulla (Bhabhi)</h3>
+    <p style="line-height:1.55;margin:0">Ace of Spades leads the first trick. Follow the led suit if you can. If you cannot follow suit, that is <b>Thulla</b> — the trick ends and the highest card of the led suit picks up all the cards. Clean tricks go to waste. Empty your hand to get safe. The last player holding cards is <b>Bhabhi</b>!</p>
+    <h3 style="color:#ffd54d;margin:16px 0 6px">🃏 Bluff</h3>
+    <p style="line-height:1.55;margin:0">Play 1–4 cards face down and claim a rank (for example, “two Kings”). The next player may play the same claim, pass, or <b>Challenge</b>. If the claim was a bluff, the bluffer picks up the pile; if it was honest, the challenger picks up the pile. First to empty their hand wins.</p>
+    <div style="text-align:center;margin-top:18px"><button id="howto-ok" style="width:auto;padding:11px 30px">Got it!</button></div>
+  </div>
+</div>
 <div id="shop-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:95;overflow:auto;padding:18px">
   <div style="max-width:560px;margin:0 auto;background:linear-gradient(160deg,#6d28d9,#3b0764);border:3px solid #fbbf24;border-radius:22px;padding:20px">
     <div style="display:flex;justify-content:space-between;align-items:center"><h2 style="color:#ffd54d;margin:0">🛍️ Shop</h2><button class="small secondary" id="shop-close">Close ✕</button></div>
@@ -252,6 +265,11 @@
     <div class="card-box">
       <h2>🤖 Play with Bots</h2>
       <div class="empty" style="text-align:left">No friends online? Play against the computer. How many bots?</div>
+      <div class="empty" style="text-align:left">Choose game:</div>
+      <div class="row" style="margin:8px 0">
+        <button id="bot-game-thulla" style="flex:1">♠ Thulla</button>
+        <button id="bot-game-bluff" class="secondary" style="flex:1">🃏 Bluff</button>
+      </div>
       <div class="row" id="bot-count-row" style="margin:10px 0"></div>
       <div class="row" id="bot-level-row" style="margin:10px 0"></div>
       <button id="start-bots">Start Bot Game</button>
@@ -1708,7 +1726,7 @@ function submitBluff(action, pid, cards, claim) {
   window._bluffGuard = Date.now();
   var status = game.status === "finished" ? "finished" : "playing";
   room.game = game; room.status = status; renderRoom();
-  if (botMode) return;
+  if (botMode) { scheduleBots(); return; }
   var code = roomCode, ref = db.collection("rooms").doc(code);
   var expected = game.version - 1, applied = false;
   db.runTransaction(function (tx) {
@@ -1842,11 +1860,42 @@ function startBotGame() {
     players.push({ id: "bot" + (i + 1), name: BOT_NAMES[i], username: "", photo: "" });
   }
   roomCode = "BOTS";
-  room = { status: "playing", hostId: me.id, hostName: me.name,
-           players: players, game: E.startGame(players) };
+  var botGameType = window.botGameType === "bluff" ? "bluff" : "thulla";
+  room = { status: "playing", hostId: me.id, hostName: me.name, gameType: botGameType,
+           players: players, game: botGameType === "bluff" ? E.startBluff(players, 1) : E.startGame(players) };
   prevGameSnap = null;
   renderRoom();
   scheduleBots();
+}
+function botBluffChoose(game, pid) {
+  var p = game.players.find(function (x) { return x.id === pid; });
+  var hand = p.hand.slice(), level = window.botLevel || "medium";
+  if (!hand.length) return game.lastPlay ? { action: "pass" } : { action: "challenge" };
+  var challengeP = level === "easy" ? 0.12 : level === "hard" ? 0.38 : 0.25;
+  var bluffP = level === "easy" ? 0.55 : level === "hard" ? 0.3 : 0.42;
+  if (game.lastPlay && game.lastPlay.pid !== pid) {
+    // Hard bots challenge more when pile is big / claim count is suspicious
+    var suspicion = challengeP + (game.pile.length >= 8 ? 0.15 : 0) + (game.lastPlay.count >= 4 ? 0.12 : 0);
+    if (Math.random() < suspicion) return { action: "challenge" };
+    if (Math.random() < (level === "hard" ? 0.1 : 0.2)) return { action: "pass" };
+  }
+  var claim = game.claimRank;
+  if (!claim) {
+    // claim rank bot holds most of (honest start), hard sometimes bluffs
+    var counts = {};
+    hand.forEach(function (c) { var r = E.rankOf(c); counts[r] = (counts[r] || 0) + 1; });
+    claim = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; })[0];
+    if (Math.random() < bluffP * 0.5) claim = E.RANKS[Math.floor(Math.random() * E.RANKS.length)];
+  }
+  var honest = hand.filter(function (c) { return E.rankOf(c) === claim; });
+  var cards;
+  if (honest.length && Math.random() >= bluffP) {
+    cards = honest.slice(0, Math.min(honest.length, 1 + Math.floor(Math.random() * Math.min(4, honest.length))));
+  } else {
+    var pool = hand.slice().sort(function () { return Math.random() - 0.5; });
+    cards = pool.slice(0, Math.min(hand.length, 1 + Math.floor(Math.random() * Math.min(3, hand.length))));
+  }
+  return { action: "play", cards: cards, claim: claim };
 }
 function scheduleBots() {
   if (!botMode || !room || !room.game || room.game.status !== "playing") return;
@@ -1857,7 +1906,8 @@ function scheduleBots() {
     if (!botMode || !room || !room.game || room.game.status !== "playing") return;
     var tp = room.game.players[room.game.turn];
     if (tp.id === me.id) return;
-    submitMove(tp.id, botChoose(room.game, tp.id));
+    if (room.game.type === "bluff") { var mv = botBluffChoose(room.game, tp.id); submitBluff(mv.action, tp.id, mv.cards, mv.claim); }
+    else submitMove(tp.id, botChoose(room.game, tp.id));
   }, Math.max(1000, thullaLockUntil - Date.now() + 300));
 }
 
@@ -2496,10 +2546,12 @@ var pr = $("players-refresh"); if (pr) pr.onclick = function () { heartbeat(); p
 $("menu-bots").onclick = function () { openDrawer(false); startBotGame(); };
 var ms = $("menu-shop"); if (ms) ms.onclick = function () { openDrawer(false); renderShop(); $("shop-overlay").classList.remove("hidden"); $("shop-overlay").style.display = "block"; };
 var sc = $("shop-close"); if (sc) sc.onclick = function () { $("shop-overlay").style.display = "none"; };
-$("menu-howto").onclick = function () {
-  openDrawer(false);
-  toast("Ace of Spades leads first. Follow the suit if you can — if you cannot, that is Thulla and the highest card picks up the trick. Last player with cards is Bhabhi!");
-};
+function openHowTo() { var o = $("howto-overlay"); o.classList.remove("hidden"); var c = o.querySelector(".howto-card"); if (c) { c.style.animation = "none"; void c.offsetWidth; c.style.animation = ""; } }
+function closeHowTo() { $("howto-overlay").classList.add("hidden"); }
+$("menu-howto").onclick = function () { openDrawer(false); openHowTo(); };
+$("howto-close").onclick = closeHowTo;
+$("howto-ok").onclick = closeHowTo;
+$("howto-overlay").onclick = function (e) { if (e.target === $("howto-overlay")) closeHowTo(); };
 $("mic-btn-lobby").onclick = toggleMic;
 $("mic-btn-game").onclick = toggleMic;
 $("speaker-btn-lobby").onclick = toggleSpeaker;
@@ -2603,7 +2655,16 @@ $("invite-decline").onclick = function () {
       };
     });
   }
-  $("start-bots").onclick = startBotGame;
+  window.botGameType = localStorage.getItem("thulla-bot-game") || "thulla";
+function renderBotGameSelect() {
+  $("bot-game-thulla").className = window.botGameType === "thulla" ? "" : "secondary";
+  $("bot-game-bluff").className = window.botGameType === "bluff" ? "" : "secondary";
+  $("bot-game-thulla").style.flex = "1"; $("bot-game-bluff").style.flex = "1";
+}
+$("bot-game-thulla").onclick = function () { window.botGameType = "thulla"; localStorage.setItem("thulla-bot-game", "thulla"); renderBotGameSelect(); };
+$("bot-game-bluff").onclick = function () { window.botGameType = "bluff"; localStorage.setItem("thulla-bot-game", "bluff"); renderBotGameSelect(); };
+renderBotGameSelect();
+$("start-bots").onclick = startBotGame;
 })();
 
 
@@ -2887,6 +2948,8 @@ else if (me.username) {
 </script>
 <script>
 window.thullaBack = function () {
+  var howto = document.getElementById("howto-overlay");
+  if (howto && !howto.classList.contains("hidden")) { howto.classList.add("hidden"); return true; }
   var shop = document.getElementById("shop-overlay");
   if (shop && shop.style.display === "block") { shop.style.display = "none"; shop.classList.remove("hidden"); return true; }
   var drawer = document.getElementById("drawer");
