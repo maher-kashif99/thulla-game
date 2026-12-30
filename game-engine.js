@@ -157,7 +157,7 @@
     }
 
     state.lastTrick = state.trick.slice();
-    state.trick = [];
+    state.trick = []; state.trickPlayers = [];
     state.trickNo += 1;
     if (checkEnd(state)) return state;
     if (leader.out) leaderIdx = nextActiveIndex(state, leaderIdx, []);
@@ -171,19 +171,24 @@
     if (legalCards(state, pid).indexOf(card) === -1) throw new Error("Illegal move: " + card);
     var idx = state.players.findIndex(function (p) { return p.id === pid; });
     var player = state.players[idx];
-    if (state.trick.length === 0) state.lastTrick = [];
-    player.hand = player.hand.filter(function (c) { return c !== card; });
+    if (state.trick.length === 0) {
+      state.lastTrick = [];
+      state.trickPlayers = activePlayers(state).map(function (p) { return p.id; });
+    }
+    if (state.trick.some(function (t) { return t.pid === pid; })) throw new Error("Already played in this trick");
+    player.hand.splice(player.hand.indexOf(card), 1);
     state.trick.push({ pid: pid, card: card });
     state.version += 1;
 
-    var activeCount = activePlayers(state).length;
+    var participants = (state.trickPlayers && state.trickPlayers.length) ? state.trickPlayers : activePlayers(state).map(function (p) { return p.id; });
+    var trickDone = state.trick.length >= participants.length && participants.every(function (id) { return state.trick.some(function (t) { return t.pid === id; }); });
     var isThulla = state.trick.length > 1 && suitOf(card) !== ledSuit(state);
 
     if (state.trickNo === 1) {
-      if (state.trick.length >= activeCount) return resolveTrick(state, "first", rng);
+      if (trickDone) return resolveTrick(state, "first", rng);
     } else if (isThulla) {
       return resolveTrick(state, "thulla", rng);
-    } else if (state.trick.length >= activeCount) {
+    } else if (trickDone) {
       return resolveTrick(state, "clean", rng);
     }
     var playedIds = state.trick.map(function (t) { return t.pid; });
@@ -224,6 +229,7 @@
       if (Array.isArray(state.claimPlayed)) {
         state.claimPlayed = state.claimPlayed.filter(function (id) { return id !== pid; });
       }
+      if (Array.isArray(state.passedBy)) state.passedBy = state.passedBy.filter(function (id) { return id !== pid; });
       var claimBroken = (state.lastPlay && state.lastPlay.pid === pid) || state.claimLeader === pid;
       if (state.lastPlay && state.lastPlay.pid === pid) {
         // Leaver's face-down cards are gone from the pile too.
@@ -234,7 +240,7 @@
       }
       if (claimBroken) {
         state.lastPlay = null; state.claimRank = null;
-        state.claimLeader = null; state.claimPlayed = []; state.passes = 0;
+        state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
       }
       var activeB = bluffActive(state);
       if (activeB.length <= 1) {
@@ -264,7 +270,7 @@
       if (state.lastPlay && state.players[state.turn].id === state.lastPlay.pid) {
         var thrower = state.players[state.turn];
         state.pile = []; state.lastPlay = null; state.claimRank = null;
-        state.claimLeader = null; state.claimPlayed = []; state.passes = 0;
+        state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
         if (thrower.hand.length === 0) {
           if (bluffMarkSafe(state, thrower)) return state;
           state.turn = bluffNext(state, state.turn);
@@ -328,7 +334,7 @@
     deck.forEach(function (card, i) { ps[i % ps.length].hand.push(card); });
     ps.forEach(function (p) { p.hand = sortHand(p.hand); });
     return { type: "bluff", decks: decks, status: "playing", players: ps, pile: [], lastPlay: null,
-      claimRank: null, claimLeader: null, claimPlayed: [], passes: 0, pendingWin: null, winner: null, bhabhi: null, revealed: null,
+      claimRank: null, claimLeader: null, claimPlayed: [], passes: 0, passedBy: [], pendingWin: null, winner: null, bhabhi: null, revealed: null,
       finishOrder: [], trick: [], lastTrick: [], turn: 0, version: Date.now(),
       event: ps[0].name + " starts Bluff — claim a rank and play 1-4 cards face down" };
   }
@@ -371,7 +377,7 @@
     state.pendingWin = null;
     if (!w || w.hand.length !== 0) return false;
     var finished = bluffMarkSafe(state, w);
-    state.pile = []; state.lastPlay = null; state.claimRank = null; state.passes = 0; state.claimLeader = null; state.claimPlayed = [];
+    state.pile = []; state.lastPlay = null; state.claimRank = null; state.passes = 0; state.passedBy = []; state.claimLeader = null; state.claimPlayed = [];
     if (!finished) {
       state.turn = actorIdx;
       state.event += " — pile discarded, " + state.players[actorIdx].name + " leads";
@@ -400,7 +406,7 @@
       if (!Array.isArray(state.claimPlayed)) state.claimPlayed = [];
       if (state.claimPlayed.indexOf(pid) === -1) state.claimPlayed.push(pid);
     }
-    state.claimRank = claimRank; state.passes = 0; state.revealed = null;
+    state.claimRank = claimRank; state.passes = 0; state.passedBy = []; state.revealed = null;
     state.pendingWin = player.hand.length === 0 ? pid : null;
     state.version += 1;
     state.event = player.name + " played " + cards.length + (cards.length === 1 ? " card" : " cards") + " face down claiming " + claimRank;
@@ -422,7 +428,7 @@
       claimRank: lp.claimRank, honest: honest, pickerName: picker.name, pileCount: pileCount };
     state.event = (honest ? "Honest! ✅ " : "Bluff caught! 🚨 ") + bluffer.name + " claimed " + lp.claimRank +
       " — shown: " + lp.cards.join(", ") + ". " + picker.name + " picks up " + pileCount + (pileCount === 1 ? " card" : " cards");
-    state.pile = []; state.lastPlay = null; state.claimRank = null; state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.pendingWin = null;
+    state.pile = []; state.lastPlay = null; state.claimRank = null; state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = []; state.pendingWin = null;
     state.version += 1;
     // Honest empty-hand bluffer is safe; game continues until one remains.
     if (honest && bluffer.hand.length === 0 && bluffMarkSafe(state, bluffer)) return state;
@@ -448,18 +454,21 @@
       activeNow.every(function (p) { return state.claimPlayed.indexOf(p.id) !== -1; });
     if (state.claimLeader === pid && playedAll && state.lastPlay.pid !== pid) {
       state.pile = []; state.lastPlay = null; state.claimRank = null;
-      state.claimLeader = null; state.claimPlayed = []; state.passes = 0;
+      state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
       state.version += 1;
       state.event = state.players[idx].name + " passed — pile discarded. " + state.players[idx].name + " leads a new claim";
       state.turn = idx;
       return state;
     }
-    state.passes += 1; state.version += 1;
-    var active = bluffActive(state).length;
-    if (state.passes >= Math.max(1, active - 1)) {
+    if (!Array.isArray(state.passedBy)) state.passedBy = [];
+    if (state.passedBy.indexOf(pid) === -1) state.passedBy.push(pid);
+    state.passes = state.passedBy.length; state.version += 1;
+    var others = bluffActive(state).filter(function (p) { return p.id !== state.lastPlay.pid; });
+    var everyonePassed = others.length > 0 && others.every(function (p) { return state.passedBy.indexOf(p.id) !== -1; });
+    if (everyonePassed) {
       var leaderId = state.lastPlay.pid;
       var leaderP = state.players.find(function (p) { return p.id === leaderId; });
-      state.pile = []; state.lastPlay = null; state.claimRank = null; state.claimLeader = null; state.claimPlayed = []; state.passes = 0;
+      state.pile = []; state.lastPlay = null; state.claimRank = null; state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
       if (leaderP && leaderP.hand.length === 0) {
         state.pendingWin = null;
         if (bluffMarkSafe(state, leaderP)) return state;

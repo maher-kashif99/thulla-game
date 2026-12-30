@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="11.0";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="11.1";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -211,7 +211,7 @@
   <button class="menu-item" id="menu-howto">📖 How to Play</button>
   <button class="menu-item" id="menu-get-apk">📥 Get APK File</button>
   <button class="menu-item" id="menu-logout">🚪 Log Out</button>
-  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana</div>
+  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v11.1</div>
 </aside>
 <div class="wrap">
   <h1>♠ Thulla Game</h1>
@@ -259,7 +259,9 @@
       <input type="file" id="settings-photo" accept="image/*" style="margin-top:10px">
       <input type="text" id="settings-name" placeholder="Your name" maxlength="20">
       <input type="text" id="settings-username" placeholder="Username / ID" maxlength="16" autocapitalize="none">
+      <input type="password" id="settings-current-pin" placeholder="Current password (required to change password/username)">
       <input type="password" id="settings-pin" placeholder="New password (leave empty to keep current)">
+      <input type="password" id="settings-pin-confirm" placeholder="Confirm new password">
       <button id="settings-save">Save Settings</button>
       <button id="settings-back" class="secondary">Back</button>
     </div>
@@ -440,7 +442,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=11.0"></script>
+<script src="game-engine.js?v=11.1"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -495,7 +497,7 @@ if (E) {
     deck.forEach(function (card, i) { ps[i % ps.length].hand.push(card); });
     ps.forEach(function (p) { p.hand = E.sortHand(p.hand); });
     return { type: "bluff", decks: decks, status: "playing", players: ps, pile: [], lastPlay: null,
-      claimRank: null, claimLeader: null, claimPlayed: [], passes: 0, pendingWin: null, winner: null, bhabhi: null, revealed: null,
+      claimRank: null, claimLeader: null, claimPlayed: [], passes: 0, passedBy: [], pendingWin: null, winner: null, bhabhi: null, revealed: null,
       finishOrder: [], trick: [], lastTrick: [], turn: 0, version: Date.now(),
       event: ps[0].name + " starts Bluff — claim a rank and play 1-4 cards face down" };
   };
@@ -538,7 +540,7 @@ if (E) {
     state.pendingWin = null;
     if (!w || w.hand.length !== 0) return false;
     var finished = bluffMarkSafe(state, w);
-    state.pile = []; state.lastPlay = null; state.claimRank = null; state.passes = 0; state.claimLeader = null; state.claimPlayed = [];
+    state.pile = []; state.lastPlay = null; state.claimRank = null; state.passes = 0; state.passedBy = []; state.claimLeader = null; state.claimPlayed = [];
     if (!finished) {
       state.turn = actorIdx;
       state.event += " — pile discarded, " + state.players[actorIdx].name + " leads";
@@ -567,7 +569,7 @@ if (E) {
       if (!Array.isArray(state.claimPlayed)) state.claimPlayed = [];
       if (state.claimPlayed.indexOf(pid) === -1) state.claimPlayed.push(pid);
     }
-    state.claimRank = claimRank; state.passes = 0; state.revealed = null;
+    state.claimRank = claimRank; state.passes = 0; state.passedBy = []; state.revealed = null;
     state.pendingWin = player.hand.length === 0 ? pid : null;
     state.version += 1;
     state.event = player.name + " played " + cards.length + (cards.length === 1 ? " card" : " cards") + " face down claiming " + claimRank;
@@ -589,7 +591,7 @@ if (E) {
       claimRank: lp.claimRank, honest: honest, pickerName: picker.name, pileCount: pileCount };
     state.event = (honest ? "Honest! ✅ " : "Bluff caught! 🚨 ") + bluffer.name + " claimed " + lp.claimRank +
       " — shown: " + lp.cards.join(", ") + ". " + picker.name + " picks up " + pileCount + (pileCount === 1 ? " card" : " cards");
-    state.pile = []; state.lastPlay = null; state.claimRank = null; state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.pendingWin = null;
+    state.pile = []; state.lastPlay = null; state.claimRank = null; state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = []; state.pendingWin = null;
     state.version += 1;
     // Honest empty-hand bluffer is safe; game continues until one remains.
     if (honest && bluffer.hand.length === 0 && bluffMarkSafe(state, bluffer)) return state;
@@ -615,18 +617,21 @@ if (E) {
       activeNow.every(function (p) { return state.claimPlayed.indexOf(p.id) !== -1; });
     if (state.claimLeader === pid && playedAll && state.lastPlay.pid !== pid) {
       state.pile = []; state.lastPlay = null; state.claimRank = null;
-      state.claimLeader = null; state.claimPlayed = []; state.passes = 0;
+      state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
       state.version += 1;
       state.event = state.players[idx].name + " passed — pile discarded. " + state.players[idx].name + " leads a new claim";
       state.turn = idx;
       return state;
     }
-    state.passes += 1; state.version += 1;
-    var active = bluffActive(state).length;
-    if (state.passes >= Math.max(1, active - 1)) {
+    if (!Array.isArray(state.passedBy)) state.passedBy = [];
+    if (state.passedBy.indexOf(pid) === -1) state.passedBy.push(pid);
+    state.passes = state.passedBy.length; state.version += 1;
+    var others = bluffActive(state).filter(function (p) { return p.id !== state.lastPlay.pid; });
+    var everyonePassed = others.length > 0 && others.every(function (p) { return state.passedBy.indexOf(p.id) !== -1; });
+    if (everyonePassed) {
       var leaderId = state.lastPlay.pid;
       var leaderP = state.players.find(function (p) { return p.id === leaderId; });
-      state.pile = []; state.lastPlay = null; state.claimRank = null; state.claimLeader = null; state.claimPlayed = []; state.passes = 0;
+      state.pile = []; state.lastPlay = null; state.claimRank = null; state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
       if (leaderP && leaderP.hand.length === 0) {
         state.pendingWin = null;
         if (bluffMarkSafe(state, leaderP)) return state;
@@ -723,6 +728,7 @@ if (E) {
       if (Array.isArray(state.claimPlayed)) {
         state.claimPlayed = state.claimPlayed.filter(function (id) { return id !== pid; });
       }
+      if (Array.isArray(state.passedBy)) state.passedBy = state.passedBy.filter(function (id) { return id !== pid; });
       var claimBroken = (state.lastPlay && state.lastPlay.pid === pid) || state.claimLeader === pid;
       if (state.lastPlay && state.lastPlay.pid === pid) {
         // Leaver's face-down cards are gone from the pile too.
@@ -733,7 +739,7 @@ if (E) {
       }
       if (claimBroken) {
         state.lastPlay = null; state.claimRank = null;
-        state.claimLeader = null; state.claimPlayed = []; state.passes = 0;
+        state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
       }
       var activeB = bluffActive(state);
       if (activeB.length <= 1) {
@@ -763,7 +769,7 @@ if (E) {
       if (state.lastPlay && state.players[state.turn].id === state.lastPlay.pid) {
         var thrower = state.players[state.turn];
         state.pile = []; state.lastPlay = null; state.claimRank = null;
-        state.claimLeader = null; state.claimPlayed = []; state.passes = 0;
+        state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
         if (thrower.hand.length === 0) {
           if (bluffMarkSafe(state, thrower)) return state;
           state.turn = bluffNext(state, state.turn);
@@ -894,6 +900,7 @@ if (!me.id) {
 }
 var roomCode = null, room = null, roomUnsub = null;
 var onlinePlayers = [], allPlayers = [], openRooms = [], currentInvite = null;
+var playersLoaded = false;
 var invitedIds = {}; var requestedRooms = {}; var joinRequests = []; var reservedIds = {};
 var botMode = false, botCount = 3, botTimer = null;
 var liveGames = [], spectating = false;
@@ -907,7 +914,16 @@ function toast(msg) {
   var t = $("toast"); t.textContent = msg; t.classList.add("show");
   setTimeout(function () { t.classList.remove("show"); }, 2600);
 }
+function isLoggedIn() { return !!(me.username && me.name); }
+function requireLogin() {
+  if (isLoggedIn()) return true;
+  toast("Please sign in first"); show("setup"); return false;
+}
 function show(screen) {
+  // Auth gate: logged-out users never reach lobby/settings/home.
+  // Guest bot games (game/result) remain available.
+  if (!isLoggedIn() && (screen === "home" || screen === "settings" || screen === "lobby")) screen = "setup";
+  if (!isLoggedIn() && (screen === "game" || screen === "result") && !botMode) screen = "setup";
   ["name", "setup", "settings", "home", "lobby", "game", "result"].forEach(function (s) {
     $("screen-" + s).classList.toggle("hidden", s !== screen);
   });
@@ -963,6 +979,7 @@ window.addEventListener("pagehide", markOfflineNow);
 
 var lobbyUnsubs = [];
 function listenLobbyData() {
+  if (!isLoggedIn()) return; // no player/room data for logged-out users
   lobbyUnsubs.forEach(function (u) { try { u(); } catch (e) {} });
   lobbyUnsubs = [];
   lobbyUnsubs.push(db.collection("players").onSnapshot(function (snap) { applyPlayers(snap); },
@@ -1142,6 +1159,7 @@ function recordBotResult(game) {
   renderStats();
 }
 function applyPlayers(snap) {
+  playersLoaded = true;
   var now = Date.now();
   onlinePlayers = []; allPlayers = [];
   snap.forEach(function (d) {
@@ -1226,6 +1244,7 @@ function reprocessRooms() {
 /* Polling fallback: guarantees fresh data even if the live listener stalls
    (some phone WebViews drop the realtime connection). */
 function pollLobbyData() {
+  if (!isLoggedIn()) return;
   db.collection("players").get({ source: "server" }).then(applyPlayers).catch(function () {});
   db.collection("rooms").get({ source: "server" }).then(processRoomsSnapshot).catch(function () {});
 }
@@ -1286,7 +1305,7 @@ window.thullaRefresh = function () { heartbeat(); pollLobbyData(); pollRoom(); }
 var lastOnlineKey = "";
 function renderOnline() {
   if (!$("online-list")) return;
-  var key = Object.keys(window.playersDir || {}).sort().map(function (id) {
+  var key = (playersLoaded ? "L|" : "W|") + Object.keys(window.playersDir || {}).sort().map(function (id) {
     var p = (window.playersDir || {})[id] || {};
     var onlineNow = isFreshOnline(p.onlineAt);
     var ignoreLeft = Math.max(0, Math.ceil((reserveIgnoreUntil(id) - Date.now()) / 60000));
@@ -1297,6 +1316,11 @@ function renderOnline() {
   lastOnlineKey = key;
   var el = $("online-list");
   var statsEl = $("players-stats");
+  if (!playersLoaded) {
+    if (statsEl) statsEl.innerHTML = '<div class="empty">Loading players…</div>';
+    el.innerHTML = '<div class="empty">Loading…</div>';
+    return;
+  }
   var registered = allPlayers.length + (me.username ? 1 : 0);
   var onlineCount = onlinePlayers.length + (me.username ? 1 : 0);
   var offlineCount = registered - onlineCount;
@@ -1661,6 +1685,7 @@ function makeCode() {
   return code;
 }
 function createRoom() {
+  if (!requireLogin()) return;
   if (OFFLINE || !navigator.onLine) { toast("Offline — multiplayer rooms need internet. Bot games are available."); return; }
   if (busy.create) return; busy.create = true;
   if (roomCode || botMode || spectating) leaveRoom(true);
@@ -1694,6 +1719,7 @@ function createRoom() {
     .finally(function () { busy.create = false; $("create-room").disabled = false; });
 }
 function joinRoom(code) {
+  if (!requireLogin()) return;
   if (OFFLINE || !navigator.onLine) { toast("Offline — multiplayer rooms need internet. Bot games are available."); return; }
   if (busy.join) return;
   code = (code || "").trim().toUpperCase();
@@ -1803,6 +1829,7 @@ function leaveRoom(removeMe) {
   }
   if (botMode) {
     botMode = false; clearTimeout(botTimer);
+    try { localStorage.removeItem("thulla-bot-save"); } catch (e) {}
     if (localStorage.getItem(profileDirtyKey())) syncProfileToCloud();
     roomCode = null; room = null; prevGameSnap = null;
     heartbeat(); show("home"); showNextInvite(); return;
@@ -2310,7 +2337,7 @@ function submitBluff(action, pid, cards, claim) {
   window._bluffGuardKey = bluffGuardKey; window._bluffGuardAt = Date.now();
   var status = game.status === "finished" ? "finished" : "playing";
   room.game = game; room.status = status; renderRoom();
-  if (botMode) { scheduleBots(); return; }
+  if (botMode) { saveBotGame(); scheduleBots(); return; }
   var code = roomCode, ref = db.collection("rooms").doc(code);
   var expected = game.version - 1, applied = false;
   moveSyncPending++;
@@ -2443,9 +2470,16 @@ function botChoose(game, pid) {
   if (duck.length) return duck[duck.length - 1]; // stay under, shed biggest safe card
   return follow[0]; // must go over: smallest possible
 }
+function saveBotGame() {
+  if (!botMode || !room || !room.game || room.game.status !== "playing") return;
+  try { localStorage.setItem("thulla-bot-save", JSON.stringify({
+    at: Date.now(), meId: me.id, botCount: botCount,
+    botGameType: window.botGameType, botLevel: window.botLevel,
+    botBluffDecks: window.botBluffDecks, room: room })); } catch (e) {}
+}
 function startBotGame() {
   botMode = true;
-  var players = [{ id: me.id, name: me.name, username: me.username, photo: me.photo || "" }];
+  var players = [{ id: me.id, name: me.name || "You", username: me.username, photo: me.photo || "" }];
   for (var i = 0; i < botCount; i++) {
     players.push({ id: "bot" + (i + 1), name: BOT_NAMES[i], username: "", photo: "" });
   }
@@ -2454,7 +2488,7 @@ function startBotGame() {
   room = { status: "playing", hostId: me.id, hostName: me.name, gameType: botGameType,
            players: players, game: botGameType === "bluff" ? E.startBluff(players.slice(0, 8), window.botBluffDecks === 2 ? 2 : 1) : E.startGame(players) };
   prevGameSnap = null;
-  renderRoom();
+  renderRoom(); saveBotGame();
   scheduleBots();
 }
 function botBluffChoose(game, pid) {
@@ -2532,7 +2566,7 @@ function submitMove(pid, card) {
   } else if (room.game) { game.consecutiveThulla = room.game.consecutiveThulla || 0; game.thullaVictim = room.game.thullaVictim || null; }
   // Optimistic local render, then sync. Transaction guards against stale state.
   room.game = game; room.status = status; renderRoom();
-  if (botMode) { scheduleBots(); return; }
+  if (botMode) { saveBotGame(); scheduleBots(); return; }
   var moveRoomCode = roomCode;
   var ref = db.collection("rooms").doc(moveRoomCode);
   var expectedVersion = game.version - 1;
@@ -2996,11 +3030,15 @@ function claimUsername(username, pin) {
 }
 function refreshDrawerProfile() {
   var el = $("drawer-profile"); if (!el) return;
-  el.innerHTML = me.name ? "<b>" + esc(me.name) + "</b>" + (me.username ? " · @"+esc(me.username) : "")
-    : "<b>Player</b>";
+  var logged = isLoggedIn();
+  el.innerHTML = logged ? "<b>" + esc(me.name) + "</b> · @" + esc(me.username)
+    : "<b>Guest</b> — sign in to play online";
+  ["menu-home","menu-settings","menu-password","menu-shop","menu-logout"].forEach(function (id) {
+    var b = $(id); if (b) b.classList.toggle("hidden", !logged);
+  });
 }
 function clearPasswordFields() {
-  ["setup-pin","login-pin","settings-pin"].forEach(function (id) { var el=$(id); if(el) el.value=""; });
+  ["setup-pin","login-pin","settings-pin","settings-current-pin","settings-pin-confirm"].forEach(function (id) { var el=$(id); if(el) el.value=""; });
 }
 function finishSetup() {
   clearPasswordFields(); refreshDrawerProfile();
@@ -3062,6 +3100,7 @@ $("login-btn").onclick = function () {
   }).catch(function (e) { toast(e.message || "Sign-in failed. Please check your connection."); });
 };
 $("open-settings").onclick = function () {
+  if (!requireLogin()) return;
   pendingPhoto = "";
   $("settings-name").value = me.name;
   $("settings-username").value = me.username;
@@ -3069,20 +3108,23 @@ $("open-settings").onclick = function () {
   $("settings-avatar").innerHTML = avatarHtml(me.name, me.photo, true);
   show("settings");
 };
-$("settings-back").onclick = function () { show("home"); };
+$("settings-back").onclick = function () { show(isLoggedIn() ? "home" : "setup"); };
 $("settings-save").onclick = function () {
+  if (!requireLogin()) return;
   var name = $("settings-name").value.trim();
   var username = $("settings-username").value.trim().toLowerCase();
   var pin = $("settings-pin").value.trim();
+  var pinConfirm = ($("settings-pin-confirm") || {}).value ? $("settings-pin-confirm").value.trim() : "";
+  var currentPin = ($("settings-current-pin") || {}).value ? $("settings-current-pin").value.trim() : "";
   if (!name) { toast("Name cannot be empty"); return; }
   if (!validUsername(username)) {
     toast("Username must be 3–16 characters: lowercase letters, numbers or _"); return;
   }
   if (pin && pin.length < 4) { toast("Password must be at least 4 characters"); return; }
+  if (pin && pin !== pinConfirm) { toast("New passwords do not match"); return; }
   var oldUsername = me.username;
   var apply = function () {
     if (username !== oldUsername && oldUsername) {
-      // Points/shop are keyed by username; carry them across a rename.
       [["thulla-stats-", oldUsername], ["thulla-shop-", oldUsername]].forEach(function (pair) {
         var val = localStorage.getItem(pair[0] + pair[1]);
         if (val && !localStorage.getItem(pair[0] + username)) localStorage.setItem(pair[0] + username, val);
@@ -3090,17 +3132,29 @@ $("settings-save").onclick = function () {
     }
     me.name = name; me.username = username;
     if (pendingPhoto) me.photo = pendingPhoto;
-    pendingPhoto = ""; saveMe(); heartbeat(); renderMyProfile();
+    pendingPhoto = ""; saveMe(); heartbeat(); renderMyProfile(); refreshDrawerProfile();
+    clearPasswordFields();
     show("home"); toast("Settings saved");
   };
-  if (username !== oldUsername || pin) {
-    claimUsername(username, pin || null).then(function () {
-      if (username !== oldUsername && oldUsername) {
-        db.collection("usernames").doc(oldUsername).delete().catch(function () {});
-      }
-      apply();
-    }).catch(function (e) { toast(e.message || "Could not save. Please try again."); });
-  } else apply();
+  var proceed = function () {
+    if (username !== oldUsername || pin) {
+      claimUsername(username, pin || null).then(function () {
+        if (username !== oldUsername && oldUsername) {
+          db.collection("usernames").doc(oldUsername).delete().catch(function () {});
+        }
+        apply();
+      }).catch(function (e) { toast(e.message || "Could not save. Please try again."); });
+    } else apply();
+  };
+  if (pin || username !== oldUsername) {
+    if (!currentPin) { toast("Enter your current password to change password/username"); return; }
+    pinHash(currentPin).then(function (hash) {
+      return db.collection("usernames").doc(oldUsername).get({ source: "server" }).then(function (doc) {
+        if (!doc.exists || doc.data().pinHash !== hash) throw new Error("Current password is incorrect");
+        proceed();
+      });
+    }).catch(function (e) { toast(e.message || "Could not verify current password"); });
+  } else proceed();
 };
 wirePhotoInput("settings-photo", "settings-avatar");
 window.selectedGameType = "thulla"; window.selectedPrivate = false;
@@ -3161,17 +3215,17 @@ function openDrawer(open) {
 }
 $("menu-btn").onclick = function () { openDrawer(true); };
 $("drawer-overlay").onclick = function () { openDrawer(false); };
-$("menu-home").onclick = function () { openDrawer(false); if (!roomCode) show("home"); };
+$("menu-home").onclick = function () { openDrawer(false); if (!requireLogin()) return; if (!roomCode) show("home"); };
 $("menu-settings").onclick = function () { openDrawer(false); $("open-settings").click(); };
 $("menu-password").onclick = function () {
   openDrawer(false); $("open-settings").click();
-  setTimeout(function () { $("settings-pin").focus(); }, 150);
-  toast("Enter a new password and tap Save Settings");
+  setTimeout(function () { $("settings-current-pin").focus(); }, 150);
+  toast("Enter current + new password and tap Save Settings");
 };
 ($("menu-notify")||{}).onclick = function () { $("notify-toggle").click(); setTimeout(function(){openDrawer(true);},400); };
 var pr = $("players-refresh"); if (pr) pr.onclick = function () { heartbeat(); pollLobbyData(); toast("Refreshing players…"); };
-$("menu-bots").onclick = function () { openDrawer(false); startBotGame(); };
-var ms = $("menu-shop"); if (ms) ms.onclick = function () { openDrawer(false); renderShop(); $("shop-overlay").classList.remove("hidden"); $("shop-overlay").style.display = "block"; };
+$("menu-bots").onclick = function () { openDrawer(false); openBotOptions(); };
+var ms = $("menu-shop"); if (ms) ms.onclick = function () { openDrawer(false); if (!requireLogin()) return; renderShop(); $("shop-overlay").classList.remove("hidden"); $("shop-overlay").style.display = "block"; };
 var sc = $("shop-close"); if (sc) sc.onclick = function () { $("shop-overlay").style.display = "none"; };
 function openHowTo() { var o = $("howto-overlay"); o.classList.remove("hidden"); var c = o.querySelector(".howto-card"); if (c) { c.style.animation = "none"; void c.offsetWidth; c.style.animation = ""; } }
 function closeHowTo() { $("howto-overlay").classList.add("hidden"); }
@@ -3179,6 +3233,7 @@ $("menu-howto").onclick = function () { openDrawer(false); openHowTo(); };
 $("howto-close").onclick = closeHowTo;
 $("howto-ok").onclick = closeHowTo;
 $("howto-overlay").onclick = function (e) { if (e.target === $("howto-overlay")) closeHowTo(); };
+document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeHowTo(); });
 $("mic-btn-lobby").onclick = toggleMic;
 $("mic-btn-game").onclick = toggleMic;
 $("speaker-btn-lobby").onclick = toggleSpeaker;
@@ -3194,7 +3249,7 @@ function setBluffDecks(n) {
 $("bluff-deck-1").onclick = function () { setBluffDecks(1); };
 $("bluff-deck-2").onclick = function () { setBluffDecks(2); };
 $("play-again").onclick = playAgain;
-var ga = $("menu-get-apk"); if (ga) ga.onclick = function () { window.location.href = "https://github.com/maher-kashif99/thulla-game/raw/main/Thulla-Game.apk"; };
+var ga = $("menu-get-apk"); if (ga) ga.onclick = function () { openDrawer(false); toast("Downloading APK…"); window.location.href = "https://github.com/maher-kashif99/thulla-game/raw/main/Thulla-Game.apk"; };
 $("menu-logout").onclick = function () {
   openDrawer(false);
   if (roomCode) leaveRoom(true);
@@ -3203,6 +3258,8 @@ $("menu-logout").onclick = function () {
     .forEach(function (k) { localStorage.removeItem(k); });
   me = { id: "p" + Math.random().toString(36).slice(2, 10), name: "", username: "", photo: "" };
   pendingPhoto = ""; selectedCard = null; invitedIds = {}; requestedRooms = {};
+  allPlayers = []; onlinePlayers = []; openRooms = []; liveGames = [];
+  window.playersDir = {}; playersLoaded = false; lastOnlineKey = "";
   currentInvite = null; window._pendingInvites = {}; $("invite-pop").classList.add("hidden");
   clearPasswordFields(); refreshDrawerProfile();
   toast("Logged out");
@@ -3210,7 +3267,7 @@ $("menu-logout").onclick = function () {
 };
 $("leave-lobby").onclick = function () { leaveRoom(true); };
 $("refresh-lobby").onclick = function () { heartbeat(); pollLobbyData(); pollRoom(); toast("Refreshed"); };
-$("leave-game").onclick = function () { if (room && room.status === "playing" && !confirm("Leave this game? You will be removed, your cards will be discarded, and the remaining players will continue. No bot will play for you.")) return; leaveRoom(true); };
+$("leave-game").onclick = function () { if (!botMode && room && room.status === "playing" && !confirm("Leave this game? You will be removed, your cards will be discarded, and the remaining players will continue. No bot will play for you.")) return; leaveRoom(true); };
 $("result-home").onclick = function () { leaveRoom(true); };
 $("copy-code").onclick = function () {
   if (!roomCode) return;
@@ -3264,6 +3321,51 @@ $("invite-decline").onclick = function () {
 };
 
 
+/* ---------- bot options (menu) ---------- */
+function openBotOptions() {
+  var old = $("bot-options-overlay"); if (old) old.remove();
+  var ov = document.createElement("div");
+  ov.id = "bot-options-overlay";
+  ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:97;overflow:auto;padding:18px";
+  ov.innerHTML = '<div class="card-box" style="max-width:440px;margin:30px auto">' +
+    '<h2>🤖 Play with Bots</h2><div class="empty" style="text-align:left">Choose game:</div>' +
+    '<div class="row" style="margin:8px 0"><button id="bo-thulla" style="flex:1">♠ Thulla</button>' +
+    '<button id="bo-bluff" class="secondary" style="flex:1">🃏 Bluff</button></div>' +
+    '<div class="row hidden" id="bo-deck-row" style="margin:8px 0">' +
+    '<button id="bo-deck-1" style="flex:1">1 Deck (52)</button><button id="bo-deck-2" class="secondary" style="flex:1">2 Decks (104)</button></div>' +
+    '<div class="empty" style="text-align:left">How many bots?</div><div class="row" id="bo-count" style="margin:8px 0"></div>' +
+    '<div class="empty" style="text-align:left">Difficulty:</div><div class="row" id="bo-level" style="margin:8px 0"></div>' +
+    '<button id="bo-start">Start Bot Game</button><button id="bo-close" class="secondary">Cancel</button></div>';
+  document.body.appendChild(ov);
+  function paint() {
+    $("bo-thulla").className = window.botGameType === "bluff" ? "secondary" : "";
+    $("bo-bluff").className = window.botGameType === "bluff" ? "" : "secondary";
+    $("bo-thulla").style.flex = "1"; $("bo-bluff").style.flex = "1";
+    $("bo-deck-row").classList.toggle("hidden", window.botGameType !== "bluff");
+    $("bo-deck-1").className = window.botBluffDecks === 2 ? "secondary" : "";
+    $("bo-deck-2").className = window.botBluffDecks === 2 ? "" : "secondary";
+    $("bo-deck-1").style.flex = "1"; $("bo-deck-2").style.flex = "1";
+    var ch = ""; for (var n = 1; n <= 7; n++) ch += '<button class="small' + (n === botCount ? "" : " secondary") + '" data-bo-bots="' + n + '" style="flex:1">' + n + "</button>";
+    $("bo-count").innerHTML = ch;
+    $("bo-count").querySelectorAll("[data-bo-bots]").forEach(function (b) {
+      b.onclick = function () { botCount = parseInt(b.getAttribute("data-bo-bots"), 10); paint(); };
+    });
+    $("bo-level").innerHTML = [["easy","Easy"],["medium","Medium"],["hard","Hard"]].map(function (l) {
+      return '<button class="small' + (window.botLevel === l[0] ? "" : " secondary") + '" data-bo-level="' + l[0] + '" style="flex:1">' + l[1] + "</button>";
+    }).join("");
+    $("bo-level").querySelectorAll("[data-bo-level]").forEach(function (b) {
+      b.onclick = function () { window.botLevel = b.getAttribute("data-bo-level"); localStorage.setItem("thulla-bot-level", window.botLevel); paint(); };
+    });
+  }
+  $("bo-thulla").onclick = function () { window.botGameType = "thulla"; localStorage.setItem("thulla-bot-game", "thulla"); paint(); };
+  $("bo-bluff").onclick = function () { window.botGameType = "bluff"; localStorage.setItem("thulla-bot-game", "bluff"); paint(); };
+  $("bo-deck-1").onclick = function () { window.botBluffDecks = 1; localStorage.setItem("thulla-bot-bluff-decks", "1"); paint(); };
+  $("bo-deck-2").onclick = function () { window.botBluffDecks = 2; localStorage.setItem("thulla-bot-bluff-decks", "2"); paint(); };
+  $("bo-close").onclick = function () { ov.remove(); };
+  ov.onclick = function (e) { if (e.target === ov) ov.remove(); };
+  $("bo-start").onclick = function () { ov.remove(); startBotGame(); };
+  paint();
+}
 /* ---------- bot picker ---------- */
 (function () {
   var row = $("bot-count-row");
@@ -3369,11 +3471,12 @@ function renderShop() {
   window._shopSig = JSON.stringify(shopState()) + ":" + (botStats().points || 0) + ":" + me.username;
   var st = botStats(), shop = shopState();
   el.innerHTML = '<div class="empty" style="text-align:left">Your points: <b>' + (st.points || 0) + '</b></div>' +
-    SHOP_ITEMS.map(function (it) {
+    SHOP_ITEMS.filter(function (it) { return it.id !== "frame-royal" || me.username === "kashif99"; }).map(function (it) {
       var owned = shop[it.id], equipped = shop.equipped === it.id;
-      var btn = equipped ? "Equipped ✓" : owned ? "Equip" : "Buy • " + it.price + " ⭐";
+      var afford = (st.points || 0) >= it.price;
+      var btn = equipped ? "Equipped ✓" : owned ? "Equip" : afford ? "Buy • " + it.price + " ⭐" : "Need " + (it.price - (st.points || 0)) + " more ⭐";
       return '<div style="display:inline-block;width:46%;margin:2%;vertical-align:top;background:linear-gradient(160deg,#3b82f6,#1e3a8a);border:2px solid #fbbf24;border-radius:16px;padding:14px;text-align:center;box-sizing:border-box"><div style="font-size:44px">' + it.icon + '</div><div><b style="color:#fff">' + it.name + '</b><div class="sub" style="color:#dbeafe">' + it.desc + '</div></div>' +
-        '<button class="small' + (equipped ? "" : " secondary") + '" data-shop="' + it.id + '">' + btn + "</button></div>";
+        '<button class="small' + (equipped ? "" : " secondary") + '" data-shop="' + it.id + '"' + (!owned && !afford ? " disabled" : "") + '>' + btn + "</button></div>";
     }).join("");
   var inv = $("inventory-list");
   if (inv) {
@@ -3387,6 +3490,7 @@ function renderShop() {
       if (window._shopBusy) return;
       var it = SHOP_ITEMS.find(function (x) { return x.id === b.getAttribute("data-shop"); });
       var shop2 = shopState(), st2 = botStats();
+      if (it.id === "frame-royal" && me.username !== "kashif99") { toast("Royal Crown Frame is exclusive"); return; }
       var buying = !shop2[it.id];
       if (buying && (st2.points || 0) < it.price) { toast("Not enough points. Win more games!"); return; }
       var prevStats = localStorage.getItem(statsKey()), prevShop = localStorage.getItem(shopKey());
@@ -3464,7 +3568,25 @@ else {
   $("setup-name").value = me.name || "";
   show("setup");
 }
-if (!OFFLINE) listenLobbyData();
+if (!OFFLINE && isLoggedIn()) listenLobbyData();
+refreshDrawerProfile();
+(function resumeBotGame() {
+  try {
+    var saved = JSON.parse(localStorage.getItem("thulla-bot-save") || "null");
+    if (!saved || !saved.room || !saved.room.game) return;
+    if (Date.now() - (saved.at || 0) > 24 * 60 * 60 * 1000) { localStorage.removeItem("thulla-bot-save"); return; }
+    if (saved.meId !== me.id) return;
+    if (saved.room.game.status !== "playing") { localStorage.removeItem("thulla-bot-save"); return; }
+    if (!saved.room.game.players.some(function (p) { return p.id === me.id; })) return;
+    botMode = true; botCount = saved.botCount || 3;
+    window.botGameType = saved.botGameType || "thulla";
+    window.botLevel = saved.botLevel || window.botLevel;
+    window.botBluffDecks = saved.botBluffDecks === 2 ? 2 : 1;
+    roomCode = "BOTS"; room = saved.room; prevGameSnap = null;
+    renderRoom(); scheduleBots();
+    toast("Bot game resumed");
+  } catch (e) {}
+})();
 var urlCode = new URLSearchParams(location.search).get("room");
 if (urlCode) { try { history.replaceState(null, "", location.pathname); } catch (e) {} }
 if (urlCode && me.username) joinRoom(urlCode);
@@ -3541,7 +3663,7 @@ else if (me.username) {
       here.chat = (here.chat || []).concat([{ from: from, name: name, text: t, at: Date.now() }]).slice(-30);
       renderChat();
     }
-    add(me.id, me.name, text);
+    add(me.id, me.name || "You", text);
     setTimeout(function () { add("bot1", BOT_NAMES[0], "Nice move! 😄"); }, 1200);
   };
 
@@ -3571,10 +3693,11 @@ else if (me.username) {
   };
   $("menu-password").onclick = function () {
     openDrawer(false); $("open-settings").click();
-    if (!roomCode) setTimeout(function () { $("settings-pin").focus(); }, 150);
+    if (!roomCode && isLoggedIn()) setTimeout(function () { $("settings-current-pin").focus(); }, 150);
   };
   $("menu-home").onclick = function () {
     openDrawer(false);
+    if (!isLoggedIn()) { show("setup"); return; }
     if (roomCode) toast("Use the Leave button to exit the room"); else show("home");
   };
 
