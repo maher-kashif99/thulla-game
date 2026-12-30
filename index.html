@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="10.4";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="10.5";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -436,7 +436,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=10.4"></script>
+<script src="game-engine.js?v=10.5"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -621,6 +621,7 @@ var me = {
   username: localStorage.getItem("thulla-username") || "",
   photo: localStorage.getItem("thulla-photo") || ""
 };
+window.playersDir = window.playersDir || {};
 function saveMe() {
   localStorage.setItem("thulla-id", me.id);
   localStorage.setItem("thulla-name", me.name);
@@ -893,6 +894,17 @@ function renderStats() {
     '<div class="stat online"><div class="num">' + (st.wins || 0) + '</div><div class="lbl">🏆 WINS</div></div>' +
     '<div class="stat offline"><div class="num">' + (st.bhabhi || 0) + '</div><div class="lbl">😄 BHABHI</div></div></div>';
 }
+function profileDirtyKey() { return "thulla-profile-dirty-" + (me.username || "guest"); }
+function markProfileDirty() { try { localStorage.setItem(profileDirtyKey(), "1"); } catch (e) {} }
+function syncProfileToCloud() {
+  if (!me.id || !me.username || (typeof OFFLINE !== "undefined" && OFFLINE)) return Promise.resolve(false);
+  var payload = { stats: botStats() };
+  try { if (typeof shopState === "function") { payload.shop = shopState(); payload.equipped = payload.shop.equipped || ""; } } catch (e) {}
+  return db.collection("players").doc(me.id).set(payload, { merge: true }).then(function () {
+    try { localStorage.removeItem(profileDirtyKey()); } catch (e) {}
+    return true;
+  }).catch(function () { markProfileDirty(); return false; });
+}
 function recordBotResult(game) {
   if (game._statsRecorded) return;
   // Spectators and non-players must not earn points for someone else's game.
@@ -919,9 +931,9 @@ function recordBotResult(game) {
           parseInt(k.slice(k.lastIndexOf("-") + 1), 10) < cutoff) localStorage.removeItem(k);
     });
   } catch (e) {}
-  if (!botMode || true) {
-    db.collection("players").doc(me.id).set({ stats: st }, { merge: true }).catch(function () {});
-  }
+  // Bot games stay local-only (no spurious Firestore writes per result);
+  // mark dirty and flush on leaving bots / login / back-online instead.
+  if (botMode) markProfileDirty(); else syncProfileToCloud();
   renderStats();
 }
 function applyPlayers(snap) {
@@ -1069,8 +1081,8 @@ window.thullaRefresh = function () { heartbeat(); pollLobbyData(); pollRoom(); }
 var lastOnlineKey = "";
 function renderOnline() {
   if (!$("online-list")) return;
-  var key = Object.keys(playersDir).sort().map(function (id) {
-    var p = playersDir[id];
+  var key = Object.keys(window.playersDir || {}).sort().map(function (id) {
+    var p = (window.playersDir || {})[id] || {};
     var onlineNow = isFreshOnline(p.onlineAt);
     var ignoreLeft = Math.max(0, Math.ceil((reserveIgnoreUntil(id) - Date.now()) / 60000));
     return id + ":" + (onlineNow ? 1 : Math.floor((Date.now() - (p.onlineAt || 0)) / 60000)) + ":" +
@@ -1515,6 +1527,7 @@ function leaveRoom(removeMe) {
   }
   if (botMode) {
     botMode = false; clearTimeout(botTimer);
+    if (localStorage.getItem(profileDirtyKey())) syncProfileToCloud();
     roomCode = null; room = null; prevGameSnap = null;
     heartbeat(); show("home"); showNextInvite(); return;
   }
@@ -1567,7 +1580,10 @@ var lastEmojiSentAt = 0;
 function sendEmoji(emoji) {
   if (spectating && room && room.status === "playing") { toast("Spectators cannot send emoji during the game"); return; }
   var now = Date.now();
-  if (now - lastEmojiSentAt < 2000) return; // rate limit: 1 emoji per 2 seconds
+  if (now - lastEmojiSentAt < 2000) {
+    if (now - (window._emojiLimitToastAt || 0) > 2000) { window._emojiLimitToastAt = now; toast("Slow down — 1 emoji every 2 seconds"); }
+    return;
+  }
   lastEmojiSentAt = now;
   showFloatEmoji(emoji, me.name);
   if (botMode || !roomCode) return;
@@ -1578,7 +1594,10 @@ function sendEmoji(emoji) {
 var lastChatSentAt = 0;
 function sendChat(where) {
   if (spectating && room && room.status === "playing") { toast("Spectators cannot chat during the game"); return; }
-  if (Date.now() - lastChatSentAt < 1000) return;
+  if (Date.now() - lastChatSentAt < 1000) {
+    if (Date.now() - (window._chatLimitToastAt || 0) > 2000) { window._chatLimitToastAt = Date.now(); toast("Slow down — wait a second between messages"); }
+    return;
+  }
   lastChatSentAt = Date.now();
   var input = $("chat-input-" + where);
   var text = input.value.trim();
@@ -1781,8 +1800,19 @@ function ensureAudio() {
   if (!audioCtx) {
     try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}
   }
-  if (audioCtx && audioCtx.state !== "running") audioCtx.resume().catch(function () {});
+  // iPadOS may leave the context "interrupted" after getUserMedia switches
+  // the audio session to playAndRecord; resume on every gesture/SFX.
+  if (audioCtx && audioCtx.state !== "running") {
+    try { var pr = audioCtx.resume(); if (pr && pr.catch) pr.catch(function () {}); } catch (e) {}
+  }
   return audioCtx;
+}
+function resumeSfxAfterVoice() {
+  // Voice (getUserMedia/WebRTC) and SFX (AudioContext + <audio>) are kept
+  // separate: after mic starts, re-resume SFX so game sounds are not muted.
+  ensureAudio();
+  setTimeout(ensureAudio, 300);
+  setTimeout(ensureAudio, 1000);
 }
 document.addEventListener("touchstart", ensureAudio, { passive: true });
 document.addEventListener("click", ensureAudio);
@@ -1832,9 +1862,14 @@ var ammiAudioEl = null, thullaAudioEl = null;
 function unlockGameSounds() {
   var jobs = [ ["ammi", AMMI_AUDIO], ["thulla", THULLA_AUDIO] ].map(function (pair) {
     var el = pair[0] === "ammi" ? ammiAudioEl : thullaAudioEl;
-    if (!el) { el = new Audio(pair[1]); el.preload = "auto"; if (pair[0] === "ammi") ammiAudioEl = el; else thullaAudioEl = el; }
+    if (!el) { el = new Audio(pair[1]); el.preload = "auto"; el.playsInline = true;
+      el.setAttribute("playsinline", ""); el.setAttribute("webkit-playsinline", "");
+      if (pair[0] === "ammi") ammiAudioEl = el; else thullaAudioEl = el; }
     el.muted = true;
-    return el.play().then(function(){ el.pause(); el.currentTime = 0; el.muted = false; return true; })
+    var attempt = function () {
+      return el.play().then(function(){ el.pause(); try{el.currentTime=0;}catch(e){} el.muted=false; return true; });
+    };
+    return attempt().catch(function(){ return attempt(); })
       .catch(function(){ el.muted = false; return false; });
   });
   return Promise.all(jobs).then(function (ok) {
@@ -1847,14 +1882,33 @@ function stopGameSounds() {
   try { if (ammiAudioEl) { ammiAudioEl.pause(); ammiAudioEl.currentTime = 0; } } catch (e) {}
   window._thullaSoundTimer && clearTimeout(window._thullaSoundTimer);
 }
+function playSfxElement(el) {
+  if (!el) return;
+  ensureAudio();
+  try { el.pause(); } catch (e) {}
+  try { el.currentTime = 0; } catch (e) {}
+  el.muted = false; el.volume = 1;
+  var p;
+  try { p = el.play(); } catch (e) { p = Promise.reject(e); }
+  if (p && p.catch) p.catch(function (err) {
+    window._soundsUnlocked = false; window._sfxPlayError = err && err.name;
+    // One delayed retry (audio session may still be switching after mic),
+    // then the next user tap re-unlocks via the click handler.
+    setTimeout(function () {
+      ensureAudio();
+      try { el.currentTime = 0; } catch (e) {}
+      var p2; try { p2 = el.play(); } catch (e) { p2 = null; }
+      if (p2 && p2.then) p2.then(function(){ window._soundsUnlocked = true; }).catch(function(){});
+    }, 600);
+  });
+}
 function soundAmmi() {
-  try { if (!ammiAudioEl) ammiAudioEl = new Audio(AMMI_AUDIO); ammiAudioEl.currentTime = 0; ammiAudioEl.volume = 1; ammiAudioEl.play().catch(function () { window._soundsUnlocked = false; }); } catch (e) {}
+  try { if (!ammiAudioEl) { ammiAudioEl = new Audio(AMMI_AUDIO); ammiAudioEl.playsInline = true; } playSfxElement(ammiAudioEl); } catch (e) {}
 }
 function playThullaVoice() {
   try {
-    if (!thullaAudioEl) thullaAudioEl = new Audio(THULLA_AUDIO);
-    var a = thullaAudioEl; a.currentTime = 0; a.volume = 1;
-    a.play().catch(function () { window._soundsUnlocked = false; });
+    if (!thullaAudioEl) { thullaAudioEl = new Audio(THULLA_AUDIO); thullaAudioEl.playsInline = true; }
+    playSfxElement(thullaAudioEl);
   } catch (e) {}
 }
 function soundThulla() {
@@ -1957,7 +2011,8 @@ function renderBluff(game) {
 function submitBluff(action, pid, cards, claim) {
   if (spectating || !room || !room.game) return;
   pid = pid || me.id;
-  if (window._bluffGuard && Date.now() - window._bluffGuard < 800) return;
+  var bluffGuardKey = (botMode ? "bots" : (roomCode||"")) + ":" + room.game.version + ":" + pid + ":" + action;
+  if (window._bluffGuardKey === bluffGuardKey && Date.now() - (window._bluffGuardAt||0) < 800) return;
   var game = JSON.parse(JSON.stringify(room.game));
   try {
     if (action === "play") {
@@ -1972,7 +2027,7 @@ function submitBluff(action, pid, cards, claim) {
     } else if (action === "challenge") E.bluffChallenge(game, pid);
     else E.bluffPass(game, pid);
   } catch (e) { toast(e.message || "Invalid move"); return; }
-  window._bluffGuard = Date.now();
+  window._bluffGuardKey = bluffGuardKey; window._bluffGuardAt = Date.now();
   var status = game.status === "finished" ? "finished" : "playing";
   room.game = game; room.status = status; renderRoom();
   if (botMode) { scheduleBots(); return; }
@@ -2168,20 +2223,22 @@ function scheduleBots() {
 
 function submitMove(pid, card) {
   if (spectating) return;
-  var guardKey = (roomCode||"") + ":" + (room && room.game ? room.game.version : 0) + ":" + pid + ":" + card;
-  if (window._moveGuardKey === guardKey && Date.now() - (window._moveGuardAt||0) < 1000) return;
-  window._moveGuardKey = guardKey; window._moveGuardAt = Date.now();
   if (Date.now() < thullaLockUntil && pid === me.id) {
     toast("😂 Thulla! Wait for the sound to finish…"); return;
   }
   if (!room || !room.game || !card) return;
+  // Guard key includes game version: a new turn/version is a new move and
+  // must never be dropped; only an exact double-tap of the same move is.
+  var guardKey = (botMode ? "bots" : (roomCode||"")) + ":" + room.game.version + ":" + pid + ":" + card;
+  if (window._moveGuardKey === guardKey && Date.now() - (window._moveGuardAt||0) < 1000) return;
   var game = JSON.parse(JSON.stringify(room.game));
   try { E.playCard(game, pid, card); }
   catch (e) {
     var tp0 = room.game.players[room.game.turn];
     toast(tp0 && tp0.id !== pid ? "Wait for your turn" : "You must follow the suit if you have it");
-    return;
+    return; // invalid attempt must not arm the guard against a valid retry
   }
+  window._moveGuardKey = guardKey; window._moveGuardAt = Date.now();
   var status = game.status === "finished" ? "finished" : "playing";
   if ((game.event || "").indexOf("Thulla!") === 0) {
     game.thullaAt = Date.now();
@@ -2233,7 +2290,7 @@ setInterval(function () {
   if (g.status !== "playing") { if (banner) banner.classList.add("hidden"); return; }
   var turnPlayer = g.players[g.turn];
   var inRoom = (room.players || []).some(function (p) { return p.id === turnPlayer.id; });
-  var dir = playersDir[turnPlayer.id];
+  var dir = (window.playersDir || {})[turnPlayer.id];
   var offline = dir && (Date.now() - (dir.onlineAt || 0) > 45000);
   var away = !inRoom || offline;
   if (!away || turnPlayer.id === me.id) {
@@ -2418,9 +2475,24 @@ function makePeer(pid) {
       audio.volume = 1;
       document.body.appendChild(audio);
     }
-    audio.srcObject = e.streams[0]; audio.muted = !speakerOn;
-    watchSpeaking(pid, e.streams[0]);
-    var tryPlay = function () { audio.play().catch(function (err) { window._playError = err && err.name; setTimeout(function(){ audio.play().catch(function(){}); }, 1000); }); };
+    var stream = (e.streams && e.streams[0]) || (e.track ? new MediaStream([e.track]) : null);
+    if (stream && audio.srcObject !== stream) audio.srcObject = stream;
+    audio.muted = !speakerOn; audio.volume = 1;
+    if (stream) watchSpeaking(pid, stream);
+    resumeSfxAfterVoice();
+    var tryPlay = function () {
+      if (!document.body.contains(audio)) document.body.appendChild(audio);
+      audio.muted = !speakerOn;
+      var pr; try { pr = audio.play(); } catch (err) { pr = Promise.reject(err); }
+      if (pr && pr.catch) pr.catch(function (err) {
+        window._playError = err && err.name;
+        if (Date.now() - (window._voicePlayToastAt||0) > 15000) {
+          window._voicePlayToastAt = Date.now();
+          toast("🔊 Tap the screen once to hear voice");
+        }
+        setTimeout(function(){ audio.play().catch(function(){}); }, 1000);
+      });
+    };
     tryPlay(); setTimeout(tryPlay, 800); setTimeout(tryPlay, 2000);
   };
   pc.onconnectionstatechange = function () {
@@ -2536,6 +2608,7 @@ function startVoice() {
     }
     voiceStarting = false;
     localStream = stream; voiceOn = true; micOn = true;
+    resumeSfxAfterVoice();
     watchSpeaking(me.id, stream); heartbeat();
     var onSignals = function (snap) {
       snap.forEach(function (doc) {
@@ -2568,6 +2641,7 @@ function startVoice() {
     }
     voiceStarting = false;
     localStream = null; voiceOn = true; micOn = false;
+    resumeSfxAfterVoice();
     heartbeat();
     var onSignals2 = function (snap) {
       snap.forEach(function (doc) {
@@ -2604,6 +2678,7 @@ function stopVoice() {
     if (audio) audio.remove();
   });
   voicePeers = {}; analysers = {}; speakingNow = {};
+  resumeSfxAfterVoice();
   heartbeat();
   if (localStream) { localStream.getTracks().forEach(function (t) { t.stop(); }); if (window._iosMicStream === localStream) window._iosMicStream = null; localStream = null; }
   if (window._iosMicStream && !window._iosMicStream.getAudioTracks().some(function(t){return t.readyState==="live";})) window._iosMicStream = null;
@@ -2966,18 +3041,22 @@ function shopKey() { return "thulla-shop-" + (me.username || "guest"); }
 function shopState() { try { return JSON.parse(localStorage.getItem(shopKey()) || "{}"); } catch (e) { return {}; } }
 function saveShop(st) {
   localStorage.setItem(shopKey(), JSON.stringify(st));
-  if (me.id && me.username) db.collection("players").doc(me.id).set({ shop: st, equipped: st.equipped || "" }, { merge: true }).catch(function(){});
+  if (me.id && me.username) db.collection("players").doc(me.id).set({ shop: st, equipped: st.equipped || "" }, { merge: true }).then(function(){ try{localStorage.removeItem(profileDirtyKey());}catch(e){} }).catch(function(){ markProfileDirty(); });
 }
 function loadCloudProfile() {
   if (!me.id || !me.username) return;
+  // Unsynced local progress (bot games / disconnect) wins over stale cloud.
+  if (!botMode && localStorage.getItem(profileDirtyKey())) { syncProfileToCloud(); return; }
   db.collection("players").doc(me.id).get({ source: "server" }).then(function (doc) {
     if (!doc.exists) return;
     var p = doc.data();
     if (p.stats) {
       var local = botStats();
-      if ((p.stats.games || 0) > (local.games || 0) || !(local.games || local.points)) {
+      var cloudNewer = (p.stats.games || 0) > (local.games || 0) ||
+        ((p.stats.games || 0) === (local.games || 0) && (p.stats.points || 0) > (local.points || 0));
+      if (cloudNewer || !(local.games || local.points)) {
         localStorage.setItem(statsKey(), JSON.stringify(p.stats));
-      }
+      } else if ((local.games || 0) > (p.stats.games || 0)) markProfileDirty();
     }
     if (p.shop) {
       var shop = shopState(), changed = false;
@@ -3025,7 +3104,7 @@ function renderShop() {
       window._shopBusy = true;
       // One atomic Firestore write: points + ownership + equipped together.
       db.collection("players").doc(me.id).set({ stats: st2, shop: shop2, equipped: it.id }, { merge: true })
-        .then(function () { window._shopBusy = false; })
+        .then(function () { window._shopBusy = false; try { localStorage.removeItem(profileDirtyKey()); } catch (e) {} })
         .catch(function () {
           window._shopBusy = false;
           // Roll back local state so points/item never diverge from server.
@@ -3057,7 +3136,7 @@ setInterval(function () {
   if (me.username === "kashif99" && !localStorage.getItem("thulla-kashif-6000")) {
     var st = botStats(); st.points = (st.points || 0) + 6000;
     localStorage.setItem(statsKey(), JSON.stringify(st));
-    localStorage.setItem("thulla-kashif-6000", "1"); renderStats();
+    localStorage.setItem("thulla-kashif-6000", "1"); renderStats(); markProfileDirty(); if (!botMode) syncProfileToCloud();
   }
   // Rebuilding the shop DOM every 3s interrupted scrolling/taps; only
   // re-render while the shop overlay is actually open.
@@ -3074,6 +3153,7 @@ window.addEventListener("offline", function () {
 });
 window.addEventListener("online", function () {
   toast("Back online");
+  if (!botMode && localStorage.getItem(profileDirtyKey())) syncProfileToCloud();
   heartbeat(); pollLobbyData(); pollRoom();
 });
 
@@ -3112,7 +3192,7 @@ else if (me.username) {
   if (meta) meta.content = "width=device-width, initial-scale=1, viewport-fit=cover";
 
   /* 1. playersDir was never defined: player list, invites, voice and away-bot crashed */
-  window.playersDir = {};
+  window.playersDir = window.playersDir || {};
   var sig = "", oldApply = applyPlayers;
   applyPlayers = function (snap) {
     var dir = {}, parts = [];
@@ -3154,6 +3234,8 @@ else if (me.username) {
   var oldChat = sendChat;
   sendChat = function (where) {
     if (!botMode) { oldChat(where); return; }
+    if (Date.now() - lastChatSentAt < 1000) { toast("Slow down — wait a second between messages"); return; }
+    lastChatSentAt = Date.now();
     var input = $("chat-input-" + where), text = input.value.trim(), here = room;
     if (!text || !here) return;
     input.value = "";
@@ -3239,20 +3321,29 @@ else if (me.username) {
   var gate = document.getElementById("sound-gate");
   gate.classList.remove("hidden");
   document.getElementById("sound-gate-btn").onclick = function () {
+    // Order matters on iPadOS: unlock SFX inside the gesture FIRST, then ask
+    // for the mic (playAndRecord session), then re-resume SFX afterwards so
+    // getUserMedia does not silence game sounds.
     try { ensureAudio(); } catch (e) {}
-    try { unlockGameSounds(); } catch (e) {}
+    var sfxReady = (typeof unlockGameSounds === "function") ? unlockGameSounds() : Promise.resolve(false);
     document.querySelectorAll("audio[id^='voice-audio-']").forEach(function (el) { el.play().catch(function () {}); });
     window._iosAudioUnlocked = true;
     gate.classList.add("hidden");
-    // iOS: mic permission must be asked inside this tap, before joining room
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    var askMic = function () {
+      if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return;
       navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
         .then(function (stream) {
           window._iosMicStream = stream;
+          if (typeof resumeSfxAfterVoice === "function") resumeSfxAfterVoice();
           toast("🎤 Microphone allowed");
           if (typeof startVoice === "function" && roomCode) startVoice();
-        }).catch(function (e) { toast("🎤 Microphone not allowed: " + (e && e.name || e)); });
-    }
+        }).catch(function (e) {
+          if (typeof resumeSfxAfterVoice === "function") resumeSfxAfterVoice();
+          toast("🎤 Microphone not allowed: " + (e && e.name || e));
+        });
+    };
+    // Still inside the tap's activation window; SFX unlock settles first.
+    if (sfxReady && sfxReady.then) sfxReady.then(askMic, askMic); else askMic();
     toast("Sound enabled. Join a room and tap Mic if voice does not start");
   };
 })();
