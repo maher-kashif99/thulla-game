@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="11.3";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="11.4";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -211,7 +211,7 @@
   <button class="menu-item" id="menu-howto">📖 How to Play</button>
   <button class="menu-item" id="menu-get-apk">📥 Get APK File</button>
   <button class="menu-item" id="menu-logout">🚪 Log Out</button>
-  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v11.3</div>
+  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v11.4</div>
 </aside>
 <div class="wrap">
   <h1>♠ Thulla Game</h1>
@@ -442,7 +442,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=11.3"></script>
+<script src="game-engine.js?v=11.4"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -807,7 +807,12 @@ if (E) {
       return state;
     }
     // Ace of Spades left with the leaver: first-trick rule no longer applies.
-    if (state.trickNo === 1 && (hadAce || removedTrickAce)) state.trickNo = 2;
+    if (state.trickNo === 1 && (hadAce || removedTrickAce)) {
+      // Cards already thrown in the opening trick go to waste; next player leads fresh.
+      state.waste = (state.waste || []).concat(state.trick.map(function (t) { return t.card; }));
+      state.trick = []; state.lastTrick = [];
+      state.trickNo = 2;
+    }
     var playedIds = state.trick.map(function (t) { return t.pid; });
     var trickComplete = state.trick.length > 0 && active.every(function (p) {
       return playedIds.indexOf(p.id) !== -1;
@@ -1218,7 +1223,7 @@ function processRoomsSnapshot(snap) {
     var r = d.data;
     if (cleanupStaleRoom(d.id, r)) return;
     if (!r.private && (r.status === "lobby" || r.status === "finished") && (r.players || []).length < 8) {
-      openRooms.push({ code: d.id, hostName: r.hostName, hostId: r.hostId, count: (r.players || []).length, gameType: r.gameType || "thulla",
+      openRooms.push({ code: d.id, status: r.status, hostName: r.hostName, hostId: r.hostId, count: (r.players || []).length, gameType: r.gameType || "thulla",
         updatedAt: r.updatedAt || r.createdAt || 0, playerIds: (r.players || []).map(function (pl) { return pl.id; }) });
     }
     if (!r.private && r.status === "playing") {
@@ -1513,8 +1518,8 @@ function renderRooms() {
     var sent = requestedRooms[r.code];
     return '<div class="player-line">🎴 ' + esc(r.hostName) + "'s " + (r.gameType === "bluff" ? "Bluff" : "Thulla") + " room" +
       '<span class="badge">' + r.count + '/8 players</span>' +
-      '<button class="small" data-request="' + esc(r.code) + '" data-host="' + esc(r.hostId) + '"' +
-      (sent ? " disabled" : "") + ">" + (sent ? "Requested ✓" : "Request") + "</button>" +
+      (r.status === "finished" ? "" : '<button class="small" data-request="' + esc(r.code) + '" data-host="' + esc(r.hostId) + '"' +
+      (sent ? " disabled" : "") + ">" + (sent ? "Requested ✓" : "Request") + "</button>") +
       '<button class="small secondary" data-join="' + esc(r.code) + '">Join</button></div>';
   }).join("");
   el.querySelectorAll("[data-join]").forEach(function (b) {

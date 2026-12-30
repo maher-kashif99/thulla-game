@@ -311,7 +311,12 @@
       return state;
     }
     // Ace of Spades left with the leaver: first-trick rule no longer applies.
-    if (state.trickNo === 1 && (hadAce || removedTrickAce)) state.trickNo = 2;
+    if (state.trickNo === 1 && (hadAce || removedTrickAce)) {
+      // Cards already thrown in the opening trick go to waste; next player leads fresh.
+      state.waste = (state.waste || []).concat(state.trick.map(function (t) { return t.card; }));
+      state.trick = []; state.lastTrick = [];
+      state.trickNo = 2;
+    }
     var playedIds = state.trick.map(function (t) { return t.pid; });
     var trickComplete = state.trick.length > 0 && active.every(function (p) {
       return playedIds.indexOf(p.id) !== -1;
