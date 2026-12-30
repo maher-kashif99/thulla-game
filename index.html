@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="10.8";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="10.9";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -440,7 +440,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=10.8"></script>
+<script src="game-engine.js?v=10.9"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -1347,11 +1347,22 @@ var _pruneAt = {};
 function pruneStalePlayers(code, r) {
   if (!r || r.status !== "lobby") return;
   var players = r.players || [];
+  var roomTouchedAgo = Date.now() - (r.updatedAt || r.createdAt || 0);
+  // A room touched in the last 5 minutes is active (someone just created /
+  // joined / chatted): never prune anyone from it. Presence can lag or a
+  // phone clock can be off, and a fresh guest must never be auto-removed
+  // while the host is sitting in the lobby.
+  if (!(roomTouchedAgo > 5 * 60 * 1000)) return;
+  var hostPresent = players.some(function (p) { return p.id === r.hostId && playerPresentInRoom(p, code); });
   var stale = players.filter(function (p) {
     if (playerPresentInRoom(p, code)) return false;
+    // Joined recently (or join time unknown on an active room): keep.
+    if (p.joinedAt && Date.now() - p.joinedAt < 10 * 60 * 1000) return false;
     var info = (window.playersDir || {})[p.id];
     var last = info ? (info.onlineAt || 0) : 0;
-    return last > 0 && Date.now() - last > 5 * 60 * 1000;
+    // While the host is present, only remove someone gone a full 10 min.
+    var limit = hostPresent ? 10 * 60 * 1000 : 5 * 60 * 1000;
+    return last > 0 && Date.now() - last > limit;
   });
   if (!stale.length) return;
   var now = Date.now();
@@ -1376,7 +1387,9 @@ function pruneStalePlayers(code, r) {
       if (!doc.exists) return;
       var cur = doc.data();
       if (cur.status !== "lobby") return;
+      if (!(Date.now() - (cur.updatedAt || cur.createdAt || 0) > 5 * 60 * 1000)) return;
       var kept = (cur.players || []).filter(function (p) {
+        if (p.joinedAt && Date.now() - p.joinedAt < 10 * 60 * 1000) return true;
         return ready.every(function (sp) { return sp.id !== p.id; }) || playerPresentInRoom(p, code);
       });
       if (kept.length === (cur.players || []).length) return;
@@ -1422,7 +1435,11 @@ function hostOfflineLong(r, last, now) {
 }
 function cleanupStaleRoom(code, r) {
   var players = r.players || [];
-  if (!players.length) { deleteStaleRoom(code); return true; }
+  var touchedAgo0 = Date.now() - (r.updatedAt || r.createdAt || 0);
+  if (!players.length) {
+    if (touchedAgo0 > 2 * 60 * 1000) deleteStaleRoom(code);
+    return true;
+  }
   var someonePresent = players.some(function (p) { return playerPresentInRoom(p, code); });
   var last = r.updatedAt || r.createdAt || 0;
   var now = Date.now();
@@ -1432,7 +1449,10 @@ function cleanupStaleRoom(code, r) {
        present, incl. a waiting guest while the host is away) is kept. */
     if (r.status === "lobby" &&
         (hostOfflineLong(r, last, now) || (last > 0 && now - last > 5 * 60 * 1000))) {
-      deleteStaleRoom(code);
+      // Hide it from Open rooms, but only DELETE a lobby untouched for a
+      // full 10 minutes. Presence lag / a fast phone clock must never
+      // delete a fresh room a guest just joined ("Room closed" bug).
+      if (last > 0 && now - last > 10 * 60 * 1000) deleteStaleRoom(code);
       return true;
     }
     // All humans inactive/left: end the room. Bots must never keep a
@@ -1618,7 +1638,7 @@ function answerJoinRequest(reqId, accept) {
       if (players.some(function (p) { return p.id === req.fromId; })) return;
       if (r.status !== "lobby") throw new Error("Game already started");
       if (players.length >= 8) throw new Error("Room is full");
-      players.push({ id: req.fromId, name: req.fromName, username: req.fromUsername || "", photo: req.fromPhoto || "" });
+      players.push({ id: req.fromId, name: req.fromName, username: req.fromUsername || "", photo: req.fromPhoto || "", joinedAt: Date.now() });
       tx.update(ref, { players: players, updatedAt: Date.now() });
     });
   }).then(function () {
@@ -1651,7 +1671,7 @@ function createRoom() {
         if (doc.exists) throw new Error("code-taken");
         tx.set(ref, {
           hostId: me.id, hostName: me.name, status: "lobby", private: !!window.selectedPrivate, gameType: window.selectedGameType || "thulla", bluffDecks: 1,
-          players: [{ id: me.id, name: me.name, username: me.username, photo: me.photo || "" }],
+          players: [{ id: me.id, name: me.name, username: me.username, photo: me.photo || "", joinedAt: Date.now() }],
           game: null, createdAt: Date.now(), updatedAt: Date.now()
         });
       });
@@ -1683,7 +1703,7 @@ function joinRoom(code) {
       if (players.some(function (p) { return p.id === me.id; })) return; // rejoin own room
       if (r.status !== "lobby") throw new Error("Game already started in this room.");
       if (players.length >= 8) throw new Error("Room is full (8 players).");
-      players.push({ id: me.id, name: me.name, username: me.username, photo: me.photo || "" });
+      players.push({ id: me.id, name: me.name, username: me.username, photo: me.photo || "", joinedAt: Date.now() });
       tx.update(ref, { players: players, updatedAt: Date.now() });
     });
   }).then(function () { roomCode = code; enterRoom(); heartbeat(); })
@@ -1693,11 +1713,38 @@ function joinRoom(code) {
 function enterRoom() {
   localStorage.setItem("thulla-last-room", roomCode);
   var enteredCode = roomCode;
+  var enteredAt = Date.now();
+  window._roomEnteredAt = enteredAt;
+  var missingChecks = 0, missingTimer = null;
+  function verifyRoomGone() {
+    if (roomCode !== enteredCode || botMode || spectating) return;
+    db.collection("rooms").doc(enteredCode).get({ source: "server" }).then(function (doc) {
+      if (roomCode !== enteredCode) return;
+      if (doc.exists) { missingChecks = 0; room = doc.data(); renderRoom(); return; }
+      // Truly gone only after repeated server checks over ~10 seconds.
+      if (++missingChecks < 5) { missingTimer = setTimeout(verifyRoomGone, 2000); return; }
+      toast("Room closed"); leaveRoom(false);
+    }).catch(function () {
+      if (roomCode !== enteredCode) return;
+      if (++missingChecks < 5) missingTimer = setTimeout(verifyRoomGone, 2000);
+    });
+  }
   if (!botMode && !spectating) setTimeout(function () { if (!voiceOn && roomCode === enteredCode && !botMode && !spectating) startVoice(); }, 600);
   prevGameSnap = null;
   if (roomUnsub) roomUnsub();
   roomUnsub = db.collection("rooms").doc(roomCode).onSnapshot(function (doc) {
-    if (!doc.exists) { if (window._roomCreatedAt && Date.now() - window._roomCreatedAt < 15000) return; toast("Room closed"); leaveRoom(false); return; }
+    if (!doc.exists) {
+      // A guest's phone may not have this room in its local cache yet, so
+      // the first snapshot can say "does not exist" (from cache) right
+      // after joining. Never close on that: verify on the server first.
+      if (roomCode !== enteredCode) return;
+      if (doc.metadata && doc.metadata.fromCache) { if (!missingTimer) verifyRoomGone(); return; }
+      if (Date.now() - enteredAt < 15000) { if (!missingTimer) verifyRoomGone(); return; }
+      if (!missingTimer) verifyRoomGone();
+      return;
+    }
+    missingChecks = 0;
+    if (missingTimer) { clearTimeout(missingTimer); missingTimer = null; }
     var fresh = doc.data();
     if (room && fresh.status === room.status &&
         JSON.stringify(fresh.game || null) === JSON.stringify(room.game || null) &&
@@ -1941,7 +1988,7 @@ function renderRoom() {
           if (r.status !== "lobby") return;
           var ps = r.players || [];
           if (ps.some(function (p) { return p.id === me.id; })) return;
-          ps.push({ id: me.id, name: me.name, username: me.username, photo: me.photo || "" });
+          ps.push({ id: me.id, name: me.name, username: me.username, photo: me.photo || "", joinedAt: Date.now() });
           tx.update(ref, { players: ps, updatedAt: Date.now() });
         });
       }).then(function () { pollRoom(); }).catch(function () {}).finally(function () { window._rejoining = false; });
