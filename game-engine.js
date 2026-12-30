@@ -133,6 +133,7 @@
     var highestIdx = state.players.findIndex(function (p) { return p.id === highest.pid; });
     var trickCards = state.trick.map(function (t) { return t.card; });
     var leaderIdx = kind === "first" ? state.leader : highestIdx;
+    if (!state.players[leaderIdx] || state.players[leaderIdx].out) leaderIdx = highestIdx;
     var leader = state.players[leaderIdx];
 
     if (kind === "thulla") {
@@ -145,7 +146,7 @@
         : leader.name + " played the highest card and leads";
       // Catch: leader with empty hand must draw a waste card and lead it.
       var drew = null;
-      if (leader.hand.length === 0 && activePlayers(state).length > 1) {
+      if (!leader.out && leader.hand.length === 0 && activePlayers(state).length > 1) {
         var pool = state.waste.length ? state.waste : trickCards;
         drew = pool.splice(Math.floor((rng || Math.random)() * pool.length), 1)[0];
         leader.hand = [drew];
@@ -193,6 +194,129 @@
   }
 
 
+
+  // Player leaves mid-game (host or not): removed, cards discarded, NO bot
+  // ever plays for them. Remaining players continue; turn skips to the next
+  // present player. If only one remains, the game ends with full rank
+  // (leaver last). Safe (already out) players keep their finish.
+  function removePlayer(state, pid) {
+    if (!state || state.status !== "playing" || !state.players) return state;
+    var idx = state.players.findIndex(function (p) { return p.id === pid; });
+    if (idx === -1) return state;
+    var player = state.players[idx];
+    if (player.left) return state;
+    var wasTurn = state.turn === idx;
+    player.left = true;
+    if (!Array.isArray(state.leftOrder)) state.leftOrder = [];
+    if (state.leftOrder.indexOf(pid) === -1) state.leftOrder.push(pid);
+    state.version += 1;
+    if (player.out) { // already safe: finish stands, just leaves the room
+      player.hand = [];
+      state.event = player.name + " left the game";
+      return state;
+    }
+    var hadAce = player.hand.indexOf("S-A") !== -1;
+    player.out = true;
+    player.hand = [];
+
+    if (state.type === "bluff") {
+      if (state.pendingWin === pid) state.pendingWin = null;
+      if (Array.isArray(state.claimPlayed)) {
+        state.claimPlayed = state.claimPlayed.filter(function (id) { return id !== pid; });
+      }
+      var claimBroken = (state.lastPlay && state.lastPlay.pid === pid) || state.claimLeader === pid;
+      if (state.lastPlay && state.lastPlay.pid === pid) {
+        // Leaver's face-down cards are gone from the pile too.
+        state.lastPlay.cards.forEach(function (c) {
+          var ci = state.pile.indexOf(c);
+          if (ci !== -1) state.pile.splice(ci, 1);
+        });
+      }
+      if (claimBroken) {
+        state.lastPlay = null; state.claimRank = null;
+        state.claimLeader = null; state.claimPlayed = []; state.passes = 0;
+      }
+      var activeB = bluffActive(state);
+      if (activeB.length <= 1) {
+        activeB.forEach(function (p) {
+          if (state.finishOrder.indexOf(p.id) === -1) {
+            p.finish = state.finishOrder.length + 1; state.finishOrder.push(p.id);
+          }
+        });
+        state.leftOrder.forEach(function (id) {
+          if (state.finishOrder.indexOf(id) === -1) state.finishOrder.push(id);
+        });
+        state.status = "finished";
+        state.winner = state.finishOrder[0] || null;
+        state.bhabhi = state.finishOrder[state.finishOrder.length - 1] || null;
+        state.pendingWin = null;
+        var w = state.players.find(function (p) { return p.id === state.winner; });
+        state.event = player.name + " left the game. " + (w ? w.name + " wins Bluff! 🏆" : "Game over");
+        if (activeB.length) state.turn = state.players.findIndex(function (p) { return p.id === activeB[0].id; });
+        return state;
+      }
+      if (wasTurn || !state.players[state.turn] || state.players[state.turn].out ||
+          !state.players[state.turn].hand.length) {
+        state.turn = bluffNext(state, idx);
+      }
+      // Turn came back to the thrower because everyone else left/passed:
+      // pile is discarded and the thrower leads a new claim.
+      if (state.lastPlay && state.players[state.turn].id === state.lastPlay.pid) {
+        var thrower = state.players[state.turn];
+        state.pile = []; state.lastPlay = null; state.claimRank = null;
+        state.claimLeader = null; state.claimPlayed = []; state.passes = 0;
+        if (thrower.hand.length === 0) {
+          if (bluffMarkSafe(state, thrower)) return state;
+          state.turn = bluffNext(state, state.turn);
+        }
+        state.event = player.name + " left the game — pile discarded. " +
+          state.players[state.turn].name + " leads";
+        return state;
+      }
+      state.event = player.name + " left the game — " + state.players[state.turn].name + "'s turn";
+      return state;
+    }
+
+    // Thulla
+    var removedTrickAce = state.trick.some(function (t) { return t.pid === pid && t.card === "S-A"; });
+    state.trick = state.trick.filter(function (t) { return t.pid !== pid; });
+    state.lastTrick = (state.lastTrick || []).filter(function (t) { return t.pid !== pid; });
+    var active = activePlayers(state);
+    if (active.length <= 1) {
+      if (active.length === 1 && state.finishOrder.indexOf(active[0].id) === -1) {
+        active[0].finish = state.finishOrder.length + 1;
+        state.finishOrder.push(active[0].id);
+        state.turn = state.players.findIndex(function (p) { return p.id === active[0].id; });
+      }
+      state.status = "finished";
+      state.bhabhi = pid;
+      state.event = player.name + " left the game" +
+        (active.length === 1 ? " — " + active[0].name + " wins! 🏆" : " — game over");
+      return state;
+    }
+    // Ace of Spades left with the leaver: first-trick rule no longer applies.
+    if (state.trickNo === 1 && (hadAce || removedTrickAce)) state.trickNo = 2;
+    var playedIds = state.trick.map(function (t) { return t.pid; });
+    var trickComplete = state.trick.length > 0 && active.every(function (p) {
+      return playedIds.indexOf(p.id) !== -1;
+    });
+    if (trickComplete) {
+      var led = ledSuit(state);
+      var kind = state.trickNo === 1 ? "first"
+        : (state.trick.some(function (t) { return suitOf(t.card) !== led; }) ? "thulla" : "clean");
+      resolveTrick(state, kind);
+      if (state.status === "playing") state.event += " (" + player.name + " left)";
+      return state;
+    }
+    var turnP = state.players[state.turn];
+    if (wasTurn || !turnP || turnP.out || playedIds.indexOf(turnP.id) !== -1) {
+      state.turn = nextActiveIndex(state, idx, playedIds);
+    }
+    if (state.trick.length === 0) state.leader = state.turn;
+    state.event = player.name + " left the game — " + state.players[state.turn].name + "'s turn";
+    return state;
+  }
+
   /* ---------- Bluff (elimination: play until one player remains) ---------- */
   function startBluff(players, decks, rng) {
     if (typeof decks === "function") { rng = decks; decks = 1; }
@@ -228,6 +352,9 @@
       if (loser && state.finishOrder.indexOf(loser.id) === -1) {
         loser.finish = state.finishOrder.length + 1; state.finishOrder.push(loser.id);
       }
+      (state.leftOrder || []).forEach(function (id) {
+        if (state.finishOrder.indexOf(id) === -1) state.finishOrder.push(id);
+      });
       state.status = "finished"; state.winner = state.finishOrder[0] || null;
       state.bhabhi = loser ? loser.id : null; state.pendingWin = null;
       var w = state.players.find(function (p) { return p.id === state.winner; });
@@ -345,7 +472,7 @@
   var api = {
     SUITS: SUITS, RANKS: RANKS, suitOf: suitOf, rankOf: rankOf, valueOf: valueOf,
     sortHand: sortHand, startGame: startGame, legalCards: legalCards,
-    playCard: playCard, activePlayers: activePlayers, ledSuit: ledSuit, startBluff: startBluff, bluffPlay: bluffPlay, bluffChallenge: bluffChallenge, bluffPass: bluffPass
+    playCard: playCard, removePlayer: removePlayer, activePlayers: activePlayers, ledSuit: ledSuit, startBluff: startBluff, bluffPlay: bluffPlay, bluffChallenge: bluffChallenge, bluffPass: bluffPass
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   global.ThullaEngine = api;
