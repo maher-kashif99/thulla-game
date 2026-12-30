@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="10.1";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="10.2";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -1022,7 +1022,7 @@ function resyncRoomFromServer(code) {
     return false;
   });
 }
-setInterval(pollRoom, 12000);
+setInterval(pollRoom, 4000);
 function refreshPresenceAges() {
   var now = Date.now(), changed = false;
   allPlayers.forEach(function (p) {
@@ -1120,7 +1120,12 @@ var _pruneAt = {};
 function pruneStalePlayers(code, r) {
   if (!r || r.status !== "lobby") return;
   var players = r.players || [];
-  var stale = players.filter(function (p) { return !playerPresentInRoom(p, code); });
+  var stale = players.filter(function (p) {
+    if (playerPresentInRoom(p, code)) return false;
+    var info = (window.playersDir || {})[p.id];
+    var last = info ? (info.onlineAt || 0) : 0;
+    return last > 0 && Date.now() - last > 5 * 60 * 1000;
+  });
   if (!stale.length) return;
   var now = Date.now();
   if (_pruneAt[code] && now - _pruneAt[code] < 30000) return;
@@ -1642,6 +1647,22 @@ function renderRoom() {
       }
     }
     renderInviteList(); renderJoinRequests(); connectVoicePeers();
+    if (!spectating && !botMode && roomCode && !(room.players || []).some(function (p) { return p.id === me.id; }) && !window._rejoining) {
+      window._rejoining = true;
+      var rc = roomCode;
+      db.runTransaction(function (tx) {
+        var ref = db.collection("rooms").doc(rc);
+        return tx.get(ref).then(function (doc) {
+          if (!doc.exists) return;
+          var r = doc.data();
+          if (r.status !== "lobby") return;
+          var ps = r.players || [];
+          if (ps.some(function (p) { return p.id === me.id; })) return;
+          ps.push({ id: me.id, name: me.name, username: me.username, photo: me.photo || "" });
+          tx.update(ref, { players: ps, updatedAt: Date.now() });
+        });
+      }).then(function () { pollRoom(); }).catch(function () {}).finally(function () { window._rejoining = false; });
+    }
     pruneStaleLobbyPlayers();
   } else if (room.status === "playing" && room.game) {
     if (!prevGameSnap) soundShuffle();
