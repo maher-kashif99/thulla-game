@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="11.5";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="11.6";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -175,6 +175,10 @@
 .avatar.frame-frame-neon{box-shadow:0 0 0 3px #c084fc,0 0 18px #a855f7!important}
 .avatar.frame-frame-spider{box-shadow:0 0 0 4px #dc2626,0 0 0 7px #1d4ed8,0 0 20px #dc2626!important}
 .avatar.frame-frame-diamond{box-shadow:0 0 0 4px #67e8f9,0 0 24px #22d3ee!important}
+.wrap { padding:calc(16px + env(safe-area-inset-top, 0px)) calc(14px + env(safe-area-inset-right, 0px)) calc(40px + env(safe-area-inset-bottom, 0px)) calc(14px + env(safe-area-inset-left, 0px)); }
+.menu-btn { top:calc(14px + env(safe-area-inset-top, 0px)); left:calc(14px + env(safe-area-inset-left, 0px)); }
+.toast { bottom:calc(24px + env(safe-area-inset-bottom, 0px)); }
+.voice-bar { top:calc(8px + env(safe-area-inset-top, 0px)); }
 </style>
 </head>
 <body>
@@ -211,7 +215,7 @@
   <button class="menu-item" id="menu-howto">📖 How to Play</button>
   <button class="menu-item" id="menu-get-apk">📥 Get APK File</button>
   <button class="menu-item" id="menu-logout">🚪 Log Out</button>
-  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v11.5</div>
+  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v11.6</div>
 </aside>
 <div class="wrap">
   <h1>♠ Thulla Game</h1>
@@ -442,7 +446,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=11.5"></script>
+<script src="game-engine.js?v=11.6"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -990,11 +994,12 @@ window.addEventListener("beforeunload", markOfflineNow);
 window.addEventListener("pagehide", markOfflineNow);
 
 var lobbyUnsubs = [];
+function isServerSnap(d) { return !!(d && d.metadata && !d.metadata.fromCache && !d.metadata.hasPendingWrites); }
 function listenLobbyData() {
   if (!isLoggedIn()) return; // no player/room data for logged-out users
   lobbyUnsubs.forEach(function (u) { try { u(); } catch (e) {} });
   lobbyUnsubs = [];
-  lobbyUnsubs.push(db.collection("players").onSnapshot(function (snap) { applyPlayers(snap); },
+  lobbyUnsubs.push(db.collection("players").onSnapshot(function (snap) { if (isServerSnap(snap)) window._playersLiveAt = Date.now(); applyPlayers(snap); },
     function () { pollLobbyData(); }));
   lobbyUnsubs.push(db.collection("rooms").onSnapshot(function (snap) {
     processRoomsSnapshot(snap);
@@ -1115,8 +1120,12 @@ function notify(title, body) {
 }
 function statsKey() { return "thulla-stats-" + (me.username || "guest"); }
 function botStats() {
-  try { return JSON.parse(localStorage.getItem(statsKey()) || "{}"); }
-  catch (e) { return {}; }
+  // Stats can come from the (publicly writable) cloud doc and are rendered as
+  // HTML, so only whole numbers are ever let through.
+  var raw = {}, out = {};
+  try { raw = JSON.parse(localStorage.getItem(statsKey()) || "{}") || {}; } catch (e) {}
+  ["points", "games", "wins", "bhabhi"].forEach(function (k) { out[k] = Math.max(0, Math.floor(Number(raw[k]) || 0)); });
+  return out;
 }
 function renderStats() {
   var el = $("my-stats");
@@ -1262,7 +1271,7 @@ function pollLobbyData() {
 }
 var moveSyncPending = 0, moveSyncSettledAt = 0;
 function pollRoom() {
-  if (!roomCode) return;
+  if (!roomCode || botMode) return;
   db.collection("rooms").doc(roomCode).get({ source: "server" }).then(function (doc) {
     if (!doc.exists) return;
     var fresh = doc.data();
@@ -1285,7 +1294,16 @@ function resyncRoomFromServer(code) {
     return false;
   });
 }
-setInterval(pollRoom, 15000); // backup only; onSnapshot is live
+/* Fallback polling only: while the live listener is delivering server data
+   there is no need to pay for extra reads (free quota is 50k reads/day). */
+var roomPollAt = 0;
+setInterval(function () {
+  if (document.hidden || botMode || !roomCode) return;
+  var now = Date.now();
+  var quiet = now - (window._roomLiveAt || 0) > 15000;
+  if (now - roomPollAt < (quiet ? 5000 : 30000)) return;
+  roomPollAt = now; pollRoom();
+}, 2500);
 function refreshPresenceAges() {
   var now = Date.now(), changed = false;
   allPlayers.forEach(function (p) {
@@ -1305,7 +1323,7 @@ function refreshPresenceAges() {
   } else renderOnline(); // reserve-ignore minute text / last-seen age
 }
 setInterval(function () { if (me.name && !document.hidden) refreshPresenceAges(); }, 5000);
-setInterval(function(){ if (!document.hidden && me.name) pollLobbyData(); }, 120000);
+setInterval(function(){ if (!document.hidden && me.name && Date.now() - (window._playersLiveAt || 0) > 20000) pollLobbyData(); }, 25000);
 document.addEventListener("visibilitychange", function () {
   if (!document.hidden) { heartbeat(); pollLobbyData(); pollRoom(); if (voiceOn) connectVoicePeers(); }
   else heartbeat(); // fresh timestamp before backgrounding (WhatsApp etc.)
@@ -1560,8 +1578,10 @@ function watchGame(code) {
   if (botMode || (roomCode && roomCode !== code)) leaveRoom(true);
   stopVoice();
   spectating = true; roomCode = code;
+  window._roomLiveAt = 0;
   if (roomUnsub) roomUnsub();
   roomUnsub = db.collection("rooms").doc(code).onSnapshot(function (doc) {
+    if (isServerSnap(doc)) window._roomLiveAt = Date.now();
     if (!doc.exists) { toast("That game has ended"); leaveRoom(false); return; }
     room = doc.data(); renderRoom();
   }, function () { pollRoom(); });
@@ -1777,8 +1797,10 @@ function enterRoom() {
   }
   if (!botMode && !spectating) setTimeout(function () { if (!voiceOn && roomCode === enteredCode && !botMode && !spectating) startVoice(); }, 600);
   prevGameSnap = null;
+  window._roomLiveAt = 0;
   if (roomUnsub) roomUnsub();
   roomUnsub = db.collection("rooms").doc(roomCode).onSnapshot(function (doc) {
+    if (isServerSnap(doc)) window._roomLiveAt = Date.now();
     if (!doc.exists) {
       // A guest's phone may not have this room in its local cache yet, so
       // the first snapshot can say "does not exist" (from cache) right
@@ -2274,15 +2296,16 @@ function renderBluff(game) {
     var info = playerInfo(p.id, p);
     var isOn = onlinePlayers.some(function (x) { return x.id === p.id; });
     return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id, i + 1) +
-       '<div class="nm">' + esc(p.name) + '</div><div class="ct">' + (p.left ? "🚪 Left" : p.out ? "✅ Safe #" + esc(p.finish || "") : p.hand.length + (p.hand.length === 1 ? " card" : " cards")) + '</div></div>';
+       '<div class="nm">' + esc(p.name) + '</div><div class="ct">' + (p.left ? "🚪 Left" : p.out ? "✅ Safe #" + esc(p.finish || "") : esc(p.hand.length) + (p.hand.length === 1 ? " card" : " cards")) + '</div></div>';
   }).join("");
-  $("event").textContent = game.event || "";
+  // Show card codes such as H-10 the way they look on the cards.
+  $("event").textContent = (game.event || "").replace(/\b([SHCD])-(10|[2-9AKQJ])(?![0-9A-Za-z])/g, function (m, su, r) { return r + SUIT_GLYPH[su]; });
   var trickEl = $("trick"); trickEl.className = "trick";
   var lp = game.lastPlay, rev = game.revealed;
   var lpName = lp ? ((game.players.find(function (p) { return p.id === lp.pid; }) || {}).name || "") : "";
   var backs = lp ? Array(Math.min(Number(lp.count) || 0, 4)).fill('<div class="pcard back">🂠</div>').join("") : "";
   var shown = rev ? rev.cards.map(function (c) { return cardHtml(c, rev.honest ? "legal" : "thulla"); }).join("") : "";
-  trickEl.innerHTML = '<div class="empty">🃏 Bluff pile: <b>' + (game.pile || []).length + ((game.pile || []).length === 1 ? " card</b>" : " cards</b>") +
+  trickEl.innerHTML = '<div class="empty">🃏 Bluff pile: <b>' + esc((game.pile || []).length) + ((game.pile || []).length === 1 ? " card</b>" : " cards</b>") +
     (game.claimRank ? "<br>Claimed rank: <b>" + esc(game.claimRank) + "</b>" : "<br>No claim yet") +
     (lp ? "<br>" + esc(lpName) + " played " + esc(lp.count) + (lp.count === 1 ? " face-down card" : " face-down cards") + " claiming <b>" + esc(lp.claimRank) + "</b>" : "") +
     (rev ? "<br>" + (rev.honest ? "✅ Honest!" : "🚨 Bluff caught!") + " " + esc(rev.name) + " claimed " + esc(rev.claimRank) + " — shown below. " + esc(rev.pickerName) + " picked up " + esc(rev.pileCount) + (rev.pileCount === 1 ? " card" : " cards") : "") +
@@ -2378,7 +2401,7 @@ function renderGame(game) {
   $("opponents").innerHTML = game.players.map(function (p, i) {
     if (p.id === me.id) return "";
     var cls = "opp" + (game.turn === i && game.status === "playing" ? " turn" : "") + (p.out ? " out" : "");
-    var label = p.left ? "🚪 Left" : p.out ? "✅ Safe" : p.hand.length + (p.hand.length === 1 ? " card" : " cards");
+    var label = p.left ? "🚪 Left" : p.out ? "✅ Safe" : esc(p.hand.length) + (p.hand.length === 1 ? " card" : " cards");
     var info = playerInfo(p.id, p);
     var isOn = onlinePlayers.some(function (x) { return x.id === p.id; });
     return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id, i + 1) +
@@ -2657,9 +2680,11 @@ function renderResult(game) {
     var order = (game.finishOrder && game.finishOrder.length) ? game.finishOrder : game.players.map(function (p) { return p.id; });
     $("result-list").innerHTML = order.map(function (pid, i) {
       var p = game.players.find(function (x) { return x.id === pid; });
-      var last = i === order.length - 1 && order.length > 1;
-      var medal = ["🥇", "🥈", "🥉"][i] || (last ? "😄" : "✅");
-      var label = last ? (p && p.left ? "LEFT — LAST" : "LAST") : (i === 0 ? "BLUFF WINNER 🏆" : (p && p.left ? "Left" : "Safe #" + (i + 1)));
+      // The loser is game.bhabhi; players who quit are listed after him.
+      var last = pid === game.bhabhi;
+      var quit = !!(p && p.left && !p.finish);
+      var medal = last ? "😄" : quit ? "🚪" : (["🥇", "🥈", "🥉"][i] || "✅");
+      var label = last ? (p && p.left ? "LEFT — LAST" : "LAST") : quit ? "Left" : (i === 0 ? "BLUFF WINNER 🏆" : "Safe #" + (i + 1));
       return '<div class="result-line"><span>' + medal + " " + esc(p ? p.name : "") +
         '</span><span style="color:#ffd54d;font-weight:800">' + label + "</span></div>";
     }).join("");
@@ -2730,12 +2755,8 @@ function renderVoice() {
       var found = allPlayers.find(function (x) { return x.id === p.id; });
       return found && found.online && found.voice === roomCode;
     });
-    var dbg = "Mic: " + (localStream ? "OK" : "off") + " | Remote audio: " + (window._remoteAudio ? "received" : "not yet") + Object.keys(voicePeers).map(function (pid) {
-      var pc = voicePeers[pid].pc;
-      return " | " + pc.connectionState + "/" + pc.iceConnectionState + "/" + pc.signalingState;
-    }).join("");
     if (!inVoice.length) {
-      statusEl.innerHTML = '<div class="empty">No one is in voice yet<br>' + dbg + '</div>';
+      statusEl.innerHTML = '<div class="empty">No one is in voice yet</div>';
       return;
     }
     statusEl.innerHTML = '<div class="voice-people">' + inVoice.map(function (p) {
@@ -3852,6 +3873,10 @@ else if (me.username) {
 window.thullaBack = function () {
   var howto = document.getElementById("howto-overlay");
   if (howto && !howto.classList.contains("hidden")) { howto.classList.add("hidden"); return true; }
+  var bots = document.getElementById("bot-options-overlay");
+  if (bots) { bots.remove(); return true; }
+  var settings = document.getElementById("screen-settings");
+  if (settings && !settings.classList.contains("hidden")) { document.getElementById("settings-back").click(); return true; }
   var shop = document.getElementById("shop-overlay");
   if (shop && shop.style.display === "block") { shop.style.display = "none"; shop.classList.remove("hidden"); return true; }
   var drawer = document.getElementById("drawer");
