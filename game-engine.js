@@ -369,8 +369,14 @@
     if (!state.pendingWin || state.players[actorIdx].id === state.pendingWin) return false;
     var w = state.players.find(function (p) { return p.id === state.pendingWin; });
     state.pendingWin = null;
-    if (w && w.hand.length === 0) return bluffMarkSafe(state, w);
-    return false;
+    if (!w || w.hand.length !== 0) return false;
+    var finished = bluffMarkSafe(state, w);
+    state.pile = []; state.lastPlay = null; state.claimRank = null; state.passes = 0; state.claimLeader = null; state.claimPlayed = [];
+    if (!finished) {
+      state.turn = actorIdx;
+      state.event += " — pile discarded, " + state.players[actorIdx].name + " leads";
+    }
+    return true;
   }
   function bluffPlay(state, pid, cards, claimRank) {
     var idx = state.players.findIndex(function (p) { return p.id === pid; });
