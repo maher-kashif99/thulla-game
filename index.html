@@ -726,7 +726,8 @@ function renderOnline() {
   if (!$("online-list")) return;
   var key = Object.keys(playersDir).sort().map(function (id) {
     var p = playersDir[id];
-    return id + ":" + (Date.now() - (p.onlineAt || 0) < 90000 ? 1 : 0);
+    var onlineNow = Date.now() - (p.onlineAt || 0) < 90000;
+    return id + ":" + (onlineNow ? 1 : Math.floor((Date.now() - (p.onlineAt || 0)) / 60000));
   }).join("|");
   if (key === lastOnlineKey) return;
   lastOnlineKey = key;
@@ -1494,7 +1495,8 @@ function submitMove(pid, card) {
   // Optimistic local render, then sync. Transaction guards against stale state.
   room.game = game; room.status = status; renderRoom();
   if (botMode) { scheduleBots(); return; }
-  var ref = db.collection("rooms").doc(roomCode);
+  var moveRoomCode = roomCode;
+  var ref = db.collection("rooms").doc(moveRoomCode);
   var expectedVersion = game.version - 1;
   var moveApplied = false;
   moveSyncPending++;
@@ -1510,14 +1512,16 @@ function submitMove(pid, card) {
     if (!moveApplied) {
       // Optimistic local move was not saved; resync instead of showing a
       // move nobody else can see until the next poll.
-      return db.collection("rooms").doc(roomCode).get({ source: "server" }).then(function (doc) {
-        if (doc.exists) { room = doc.data(); renderRoom(); }
+      if (roomCode !== moveRoomCode || botMode || spectating) return;
+      return db.collection("rooms").doc(moveRoomCode).get({ source: "server" }).then(function (doc) {
+        if (doc.exists && roomCode === moveRoomCode && !botMode && !spectating) { room = doc.data(); renderRoom(); }
       });
     }
   }).catch(function () {
+    if (roomCode !== moveRoomCode || botMode || spectating) return;
     toast("Move not saved — resyncing");
-    db.collection("rooms").doc(roomCode).get({ source: "server" }).then(function (doc) {
-      if (doc.exists) { room = doc.data(); renderRoom(); }
+    db.collection("rooms").doc(moveRoomCode).get({ source: "server" }).then(function (doc) {
+      if (doc.exists && roomCode === moveRoomCode && !botMode && !spectating) { room = doc.data(); renderRoom(); }
     }).catch(function () {});
   }).finally(function () {
     moveSyncPending = Math.max(0, moveSyncPending - 1); moveSyncSettledAt = Date.now();
@@ -1551,8 +1555,14 @@ setInterval(function () {
   }
   if (left <= 0) {
     if (Date.now() < thullaLockUntil) return; // retry next tick, keep turnWatch
-    var present = (room.players || []).map(function (p) { return p.id; }).sort();
-    if (present[0] !== me.id) return; // one deterministic bot player
+    var present = (room.players || []).map(function (p) { return p.id; })
+      .filter(function (id) {
+        if (id === turnPlayer.id) return false;
+        if (id === me.id) return true;
+        var info = (window.playersDir || {})[id];
+        return info && Date.now() - (info.onlineAt || 0) < 90000;
+      }).sort();
+    if (!present.length || present[0] !== me.id) return; // one deterministic bot player
     turnWatch = { key: "", since: 0 };
     if (banner) banner.classList.add("hidden");
     toast("🤖 Bot played for " + turnPlayer.name);
