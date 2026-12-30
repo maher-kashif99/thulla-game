@@ -153,6 +153,11 @@
     border:1px solid #2e7d52; background:#08301c; color:#fff; font-size:16px; margin-bottom:10px; }
   .result-line { display:flex; justify-content:space-between; padding:9px 4px;
     border-bottom:1px solid rgba(255,255,255,.1); font-size:16px; }
+.avatar.frame-frame-royal{box-shadow:0 0 0 4px #ffd700,0 0 0 7px #b8860b,0 0 24px #ffd700!important;border-radius:50%!important}
+.avatar.frame-frame-gold{box-shadow:0 0 0 3px #ffd700,0 0 14px #ffd700!important}
+.avatar.frame-frame-neon{box-shadow:0 0 0 3px #c084fc,0 0 18px #a855f7!important}
+.avatar.frame-frame-spider{box-shadow:0 0 0 4px #dc2626,0 0 0 7px #1d4ed8,0 0 20px #dc2626!important}
+.avatar.frame-frame-diamond{box-shadow:0 0 0 4px #67e8f9,0 0 24px #22d3ee!important}
 </style>
 </head>
 <body>
@@ -173,7 +178,6 @@
   <button class="menu-item" id="menu-home">🏠 Home</button>
   <button class="menu-item" id="menu-settings">⚙️ Profile Settings</button>
   <button class="menu-item" id="menu-password">🔑 Change Password</button>
-  <button class="menu-item" id="menu-notify">🔔 Notifications</button>
   <button class="menu-item" id="menu-bots">🤖 Play with Bots</button>
   <button class="menu-item" id="menu-shop">🛍️ Shop & Inventory</button>
   <button class="menu-item" id="menu-howto">📖 How to Play</button>
@@ -411,14 +415,17 @@ function saveMe() {
   else localStorage.removeItem("thulla-photo");
 }
 function avatarPresenceHtml(name, photo, online) {
-  return '<span class="avatar-wrap">' + avatarHtml(name, photo) +
+  var eq = "";
+  try { Object.keys(window.playersDir || {}).forEach(function (id) { var p = window.playersDir[id]; if (p && p.name === name && p.equipped) eq = p.equipped; }); } catch (e) {}
+  return '<span class="avatar-wrap">' + avatarHtml(name, photo, false, eq) +
     '<span class="presence' + (online ? " on" : "") + '"></span></span>';
 }
-function avatarHtml(name, photo, big) {
+function avatarHtml(name, photo, big, equipped) {
+  var frameCls = equipped ? " frame-" + equipped : "";
   if (photo && /^(data:image\/(png|jpeg|jpg|webp);base64,|https:\/\/)/.test(photo))
-    return '<img class="avatar' + (big ? " big" : "") + '" src="' + esc(photo) + '" alt="">';
+    return '<img class="avatar' + (big ? " big" : "") + frameCls + '" src="' + esc(photo) + '" alt="">';
   var initial = (name || "?").trim().charAt(0).toUpperCase() || "?";
-  return '<span class="avatar' + (big ? " big" : "") + '">' + esc(initial) + "</span>";
+  return '<span class="avatar' + (big ? " big" : "") + frameCls + '">' + esc(initial) + "</span>";
 }
 function pinHash(pin) {
   return crypto.subtle.digest("SHA-256", new TextEncoder().encode("thulla:" + pin))
@@ -2041,7 +2048,7 @@ function openDrawer(open) {
   if (open) {
     $("drawer-profile").innerHTML = "<b>" + esc(me.name || "Player") + "</b>" +
       (me.username ? " · @" + esc(me.username) : "");
-    $("menu-notify").textContent = "🔔 Notifications: " +
+    ($("menu-notify")||{}).textContent = "🔔 Notifications: " +
       (localStorage.getItem("thulla-notify") === "on" ? "ON" : "OFF");
   }
 }
@@ -2054,7 +2061,7 @@ $("menu-password").onclick = function () {
   setTimeout(function () { $("settings-pin").focus(); }, 150);
   toast("Enter a new password and tap Save Settings");
 };
-$("menu-notify").onclick = function () { $("notify-toggle").click(); setTimeout(function(){openDrawer(true);},400); };
+($("menu-notify")||{}).onclick = function () { $("notify-toggle").click(); setTimeout(function(){openDrawer(true);},400); };
 var pr = $("players-refresh"); if (pr) pr.onclick = function () { heartbeat(); pollLobbyData(); toast("Refreshing players…"); };
 $("menu-bots").onclick = function () { openDrawer(false); startBotGame(); };
 var ms = $("menu-shop"); if (ms) ms.onclick = function () { openDrawer(false); renderShop(); $("shop-overlay").style.display = "block"; };
@@ -2206,6 +2213,7 @@ function renderShop() {
   });
 }
 function applyShopStyle() {
+  try { var _eq = shopState().equipped || ""; if (me.id && window._lastEquippedSync !== _eq) { window._lastEquippedSync = _eq; db.collection("players").doc(me.id).set({ equipped: _eq }, { merge: true }).catch(function(){}); } } catch (e) {}
   if (me.username === "kashif99") { var _s = shopState(); if (!_s["frame-royal"]) { _s["frame-royal"] = true; _s.equipped = "frame-royal"; saveShop(_s); } }
   var shop = shopState(), eq = shop.equipped || "";
   if (eq && !shop[eq]) eq = ""; // equipped item must actually be owned
@@ -2396,6 +2404,16 @@ else if (me.username) {
     toast("Sound enabled. Join a room and tap Mic if voice does not start");
   };
 })();
+</script>
+<script>
+window.thullaBack = function () {
+  var shop = document.getElementById("shop-overlay");
+  if (shop && !shop.classList.contains("hidden")) { shop.classList.add("hidden"); return true; }
+  var drawer = document.getElementById("drawer");
+  if (drawer && drawer.classList.contains("open")) { if (typeof openDrawer === "function") openDrawer(false); return true; }
+  if (typeof roomCode !== "undefined" && roomCode) { if (typeof leaveRoom === "function") leaveRoom(true); return true; }
+  return false;
+};
 </script>
 </body>
 </html>
