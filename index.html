@@ -113,7 +113,7 @@
   .emoji-bar { display:flex; gap:6px; justify-content:center; margin:8px 0; flex-wrap:wrap; }
   .emoji-bar button { width:auto; padding:7px 11px; font-size:19px; margin:0;
     background:rgba(0,0,0,.35); border:1px solid rgba(255,213,77,.4); border-radius:14px; }
-  .float-emoji { position:fixed; left:50%; bottom:38%; font-size:64px; z-index:70;
+  .float-emoji { pointer-events:none; position:fixed; left:50%; bottom:38%; font-size:64px; z-index:70;
     pointer-events:none; animation:floatUp 2.2s ease forwards; text-align:center; }
   .float-emoji .who { display:block; font-size:14px; font-weight:800; color:#ffd54d;
     text-shadow:0 2px 6px #000; }
@@ -256,6 +256,20 @@
       <div class="row" id="bot-level-row" style="margin:10px 0"></div>
       <button id="start-bots">Start Bot Game</button>
     </div>
+    <div class="card-box">
+      <h2>🎮 Create a room</h2>
+      <div class="empty" style="text-align:left">Choose game:</div>
+      <div class="row" style="margin:8px 0">
+        <button id="game-thulla" style="flex:1">♠ Thulla</button>
+        <button id="game-bluff" class="secondary" style="flex:1">🃏 Bluff</button>
+      </div>
+      <div class="empty" style="text-align:left">Room type:</div>
+      <div class="row" style="margin:8px 0">
+        <button id="room-open" style="flex:1">🌐 Open Room</button>
+        <button id="room-private" class="secondary" style="flex:1">🔒 Private Room</button>
+      </div>
+      <div class="empty" id="room-type-note" style="text-align:left">Open room will show in the Open rooms list.</div>
+    </div>
     <button id="create-room">Create Room</button>
     <div class="card-box">
       <h2>Join with invite code</h2>
@@ -320,6 +334,20 @@
     <div class="hand" id="hand"></div>
     <div class="row">
       <button id="throw-card" class="hidden">Throw selected card</button>
+    </div>
+    <div id="bluff-controls" class="hidden">
+      <div class="row" style="align-items:center">
+        <label style="flex:1">Claim rank
+          <select id="bluff-claim" style="width:100%;padding:10px;border-radius:10px">
+            <option>A</option><option>K</option><option>Q</option><option>J</option><option>10</option><option>9</option><option>8</option><option>7</option><option>6</option><option>5</option><option>4</option><option>3</option><option>2</option>
+          </select></label>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button id="bluff-play" style="flex:1">Play selected (1-4)</button>
+        <button id="bluff-challenge" class="secondary" style="flex:1">🚨 Challenge / Show</button>
+        <button id="bluff-pass" class="secondary" style="flex:1">Pass</button>
+      </div>
+      <div class="empty">Select 1-4 cards, claim a rank, and play face down. Next player can challenge or play the same claimed rank.</div>
     </div>
     <div class="voice-bar" style="margin-top:16px">
       <button id="mic-btn-game" class="secondary">🎤 Mic ON</button>
@@ -518,10 +546,10 @@ function listenLobbyData() {
     snap.forEach(function (d) {
       var r = d.data();
       if (cleanupStaleRoom(d.id, r)) return;
-      if (r.status === "lobby" && (r.players || []).length < 8) {
-        openRooms.push({ code: d.id, hostName: r.hostName, hostId: r.hostId, count: (r.players || []).length });
+      if (!r.private && r.status === "lobby" && (r.players || []).length < 8) {
+        openRooms.push({ code: d.id, hostName: r.hostName, hostId: r.hostId, count: (r.players || []).length, gameType: r.gameType || "thulla" });
       }
-      if (r.status === "playing") {
+      if (!r.private && r.status === "playing") {
         liveGames.push({ code: d.id, hostName: r.hostName,
           count: (r.players || []).length,
           names: (r.players || []).map(function (p) { return p.name; }).join(", ") });
@@ -692,10 +720,10 @@ function pollLobbyData() {
     snap.forEach(function (d) {
       var r = d.data();
       if (cleanupStaleRoom(d.id, r)) return;
-      if (r.status === "lobby" && (r.players || []).length < 8) {
-        openRooms.push({ code: d.id, hostName: r.hostName, hostId: r.hostId, count: (r.players || []).length });
+      if (!r.private && r.status === "lobby" && (r.players || []).length < 8) {
+        openRooms.push({ code: d.id, hostName: r.hostName, hostId: r.hostId, count: (r.players || []).length, gameType: r.gameType || "thulla" });
       }
-      if (r.status === "playing") {
+      if (!r.private && r.status === "playing") {
         liveGames.push({ code: d.id, hostName: r.hostName,
           count: (r.players || []).length,
           names: (r.players || []).map(function (p) { return p.name; }).join(", ") });
@@ -799,7 +827,7 @@ function renderRooms() {
   if (!openRooms.length) { el.innerHTML = '<div class="empty">No open room right now. Create one!</div>'; return; }
   el.innerHTML = openRooms.map(function (r) {
     var sent = requestedRooms[r.code];
-    return '<div class="player-line">🎴 ' + esc(r.hostName) + "'s room" +
+    return '<div class="player-line">🎴 ' + esc(r.hostName) + "'s " + (r.gameType === "bluff" ? "Bluff" : "Thulla") + " room" +
       '<span class="badge">' + r.count + '/8 players</span>' +
       '<button class="small" data-request="' + r.code + '" data-host="' + r.hostId + '"' +
       (sent ? " disabled" : "") + ">" + (sent ? "Requested ✓" : "Request") + "</button>" +
@@ -968,7 +996,7 @@ function createRoom() {
       return tx.get(ref).then(function (doc) {
         if (doc.exists) throw new Error("code-taken");
         tx.set(ref, {
-          hostId: me.id, hostName: me.name, status: "lobby",
+          hostId: me.id, hostName: me.name, status: "lobby", private: !!window.selectedPrivate, gameType: window.selectedGameType || "thulla",
           players: [{ id: me.id, name: me.name, username: me.username, photo: me.photo || "" }],
           game: null, createdAt: Date.now(), updatedAt: Date.now()
         });
@@ -981,7 +1009,7 @@ function createRoom() {
   roomCode = makeCode(); window._roomCreatedAt = Date.now();
   var createdCode = roomCode;
   db.collection("rooms").doc(createdCode).set({
-    hostId: me.id, hostName: me.name, status: "lobby",
+    hostId: me.id, hostName: me.name, status: "lobby", private: !!window.selectedPrivate, gameType: window.selectedGameType || "thulla",
     players: [{ id: me.id, name: me.name, username: me.username, photo: me.photo || "" }],
     game: null, createdAt: Date.now(), updatedAt: Date.now()
   }).then(function () { roomCode = createdCode; enterRoom(); heartbeat(); })
@@ -1018,7 +1046,19 @@ function enterRoom() {
   if (roomUnsub) roomUnsub();
   roomUnsub = db.collection("rooms").doc(roomCode).onSnapshot(function (doc) {
     if (!doc.exists) { if (window._roomCreatedAt && Date.now() - window._roomCreatedAt < 15000) return; toast("Room closed"); leaveRoom(false); return; }
-    room = doc.data();
+    var fresh = doc.data();
+    if (room && fresh.status === room.status &&
+        JSON.stringify(fresh.game || null) === JSON.stringify(room.game || null) &&
+        JSON.stringify(fresh.players || []) === JSON.stringify(room.players || [])) {
+      room.emoji = fresh.emoji; room.chat = fresh.chat;
+      wireEmojiChat(); renderChat();
+      if (room.emoji && room.emoji.at > lastEmojiAt) {
+        lastEmojiAt = room.emoji.at;
+        if (room.emoji.from !== me.id) showFloatEmoji(room.emoji.emoji, room.emoji.name);
+      }
+      return;
+    }
+    room = fresh;
     renderRoom();
   }, function () { pollRoom(); });
 }
@@ -1080,14 +1120,23 @@ function showFloatEmoji(emoji, who) {
   document.body.appendChild(d);
   setTimeout(function () { d.remove(); }, 2300);
 }
+var lastEmojiSentAt = 0;
 function sendEmoji(emoji) {
+  if (spectating && room && room.status === "playing") { toast("Spectators cannot send emoji during the game"); return; }
+  var now = Date.now();
+  if (now - lastEmojiSentAt < 2000) return; // rate limit: 1 emoji per 2 seconds
+  lastEmojiSentAt = now;
   showFloatEmoji(emoji, me.name);
   if (botMode || !roomCode) return;
   db.collection("rooms").doc(roomCode)
     .update({ emoji: { from: me.id, name: me.name, emoji: emoji, at: Date.now() }, updatedAt: Date.now() })
     .catch(function () {});
 }
+var lastChatSentAt = 0;
 function sendChat(where) {
+  if (spectating && room && room.status === "playing") { toast("Spectators cannot chat during the game"); return; }
+  if (Date.now() - lastChatSentAt < 1000) return;
+  lastChatSentAt = Date.now();
   var input = $("chat-input-" + where);
   var text = input.value.trim();
   if (!text) return;
@@ -1163,7 +1212,7 @@ function renderRoom() {
   }
   if (room.status === "lobby") {
     show("lobby");
-    $("lobby-code").textContent = roomCode;
+    $("lobby-code").textContent = roomCode + "  •  " + (room.gameType === "bluff" ? "🃏 Bluff" : "♠ Thulla") + (room.private ? "  •  🔒 Private" : "  •  🌐 Open");
     $("lobby-count").textContent = room.players.length;
     $("lobby-players").innerHTML = room.players.map(function (p) {
       var info = playerInfo(p.id, p);
@@ -1204,7 +1253,7 @@ function startGame() {
       if (r.hostId !== me.id) throw new Error("Only the host can start");
       if (r.status !== "lobby") throw new Error("already-started");
       if ((r.players || []).length < 2) throw new Error("Wait — only " + (r.players || []).length + " player in room");
-      var game = E.startGame(r.players);
+      var game = (r.gameType === "bluff") ? E.startBluff(r.players) : E.startGame(r.players);
       if (r.game && game.version <= r.game.version) game.version = r.game.version + 1000;
       tx.update(ref, { status: "playing", game: game, updatedAt: Date.now() });
     });
@@ -1229,7 +1278,7 @@ function playAgain() {
       if (r.hostId !== me.id) throw new Error("Only the host can restart");
       if (r.status !== "finished") throw new Error("already-started");
       if ((r.players || []).length < 2) throw new Error("At least 2 players are needed to play again");
-      var game = E.startGame(r.players);
+      var game = (r.gameType === "bluff") ? E.startBluff(r.players) : E.startGame(r.players);
       if (r.game && game.version <= r.game.version) game.version = r.game.version + 1000;
       tx.update(ref, { status: "playing", game: game, updatedAt: Date.now() });
     });
@@ -1348,7 +1397,88 @@ function gameSounds(game) {
 }
 
 /* ---------- game rendering ---------- */
+var bluffSelected = [];
+function renderBluff(game) {
+  var myIdx = game.players.findIndex(function (p) { return p.id === me.id; });
+  $("opponents").innerHTML = game.players.map(function (p, i) {
+    if (p.id === me.id) return "";
+    var cls = "opp" + (game.turn === i && game.status === "playing" ? " turn" : "");
+    var info = playerInfo(p.id, p);
+    var isOn = onlinePlayers.some(function (x) { return x.id === p.id; });
+    return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn) +
+      '<div class="nm">' + esc(p.name) + '</div><div class="ct">' + p.hand.length + " cards</div></div>";
+  }).join("");
+  $("event").textContent = game.event || "";
+  var trickEl = $("trick"); trickEl.className = "trick";
+  trickEl.innerHTML = '<div class="empty">🃏 Bluff pile: <b>' + (game.pile || []).length + " cards</b>" +
+    (game.claimRank ? "<br>Claimed rank: <b>" + esc(game.claimRank) + "</b>" : "<br>No claim yet") +
+    (game.lastPlay ? "<br>Last play: " + game.lastPlay.count + " card(s) claiming " + esc(game.lastPlay.claimRank) : "") + "</div>";
+  var myTurn = game.status === "playing" && game.turn === myIdx && !spectating;
+  var turnPlayer = game.players[game.turn];
+  $("turn-banner").textContent = spectating ? "👀 Watch mode — " + (turnPlayer ? turnPlayer.name + "'s turn" : "")
+    : myTurn ? "⭐ Your turn — select 1-4 cards, claim, Play / Challenge / Pass"
+    : (turnPlayer ? turnPlayer.name + "'s turn…" : "");
+  var meP = game.players[myIdx];
+  bluffSelected = bluffSelected.filter(function (c) { return meP && meP.hand.indexOf(c) !== -1; });
+  ($("hand-count")||{}).textContent = meP ? meP.hand.length + " cards" : "";
+  $("hand").innerHTML = spectating ? '<div class="empty">You are spectating this game</div>'
+    : meP ? meP.hand.map(function (card) {
+        var sel = bluffSelected.indexOf(card) !== -1 ? " selected" : "";
+        return '<div data-bluff-card="' + card + '">' + cardHtml(card, (myTurn ? "legal" : "") + sel) + "</div>";
+      }).join("") : "";
+  $("hand").querySelectorAll("[data-bluff-card]").forEach(function (el) {
+    el.onclick = function () {
+      var c = el.getAttribute("data-bluff-card");
+      var i = bluffSelected.indexOf(c);
+      if (i !== -1) bluffSelected.splice(i, 1);
+      else if (bluffSelected.length < 4) bluffSelected.push(c);
+      else { toast("Maximum 4 cards"); return; }
+      soundSwipe(); renderBluff(game);
+    };
+  });
+  $("throw-card").classList.add("hidden");
+  $("bluff-controls").classList.toggle("hidden", spectating);
+  var claimSel = $("bluff-claim");
+  if (game.claimRank) { claimSel.value = game.claimRank; claimSel.disabled = true; }
+  else claimSel.disabled = false;
+  $("bluff-play").disabled = !myTurn;
+  $("bluff-challenge").disabled = !myTurn || !game.lastPlay;
+  $("bluff-pass").disabled = !myTurn || !game.lastPlay;
+  $("bluff-play").onclick = function () { submitBluff("play"); };
+  $("bluff-challenge").onclick = function () { submitBluff("challenge"); };
+  $("bluff-pass").onclick = function () { submitBluff("pass"); };
+}
+function submitBluff(action) {
+  if (spectating || !room || !room.game) return;
+  var game = JSON.parse(JSON.stringify(room.game));
+  try {
+    if (action === "play") {
+      if (!bluffSelected.length) { toast("Select 1-4 cards first"); return; }
+      E.bluffPlay(game, me.id, bluffSelected.slice(), $("bluff-claim").value);
+      bluffSelected = [];
+    } else if (action === "challenge") E.bluffChallenge(game, me.id);
+    else E.bluffPass(game, me.id);
+  } catch (e) { toast(e.message || "Invalid move"); return; }
+  var status = game.status === "finished" ? "finished" : "playing";
+  room.game = game; room.status = status; renderRoom();
+  if (botMode) return;
+  var code = roomCode, ref = db.collection("rooms").doc(code);
+  var expected = game.version - 1, applied = false;
+  db.runTransaction(function (tx) {
+    return tx.get(ref).then(function (doc) {
+      if (!doc.exists) return;
+      var r = doc.data();
+      if (!r.game || r.game.version !== expected) return;
+      applied = true;
+      tx.update(ref, { game: game, status: status, updatedAt: Date.now() });
+    });
+  }).then(function () {
+    if (!applied && roomCode === code) pollRoom();
+  }).catch(function () { if (roomCode === code) pollRoom(); });
+}
 function renderGame(game) {
+  if (game && game.type === "bluff") { renderBluff(game); return; }
+  var bc = $("bluff-controls"); if (bc) bc.classList.add("hidden");
   var myIdx = game.players.findIndex(function (p) { return p.id === me.id; });
   $("opponents").innerHTML = game.players.map(function (p, i) {
     if (p.id === me.id) return "";
@@ -1547,7 +1677,7 @@ function submitMove(pid, card) {
 var turnWatch = { key: "", since: 0 };
 setInterval(function () {
   var banner = $("away-timer");
-  if (!room || room.status !== "playing" || !room.game || spectating || botMode) {
+  if (!room || room.status !== "playing" || !room.game || room.game.type === "bluff" || spectating || botMode) {
     if (banner) banner.classList.add("hidden"); return;
   }
   var g = room.game;
@@ -1586,6 +1716,18 @@ setInterval(function () {
   }
 }, 1000);
 function renderResult(game) {
+  if (game && game.type === "bluff") {
+    var w = game.players.find(function (p) { return p.id === game.winner; });
+    $("result-list").innerHTML = '<div class="result-line"><span>🥇 ' + esc(w ? w.name : "") +
+      '</span><span style="color:#ffd54d;font-weight:800">BLUFF WINNER 🏆</span></div>' +
+      game.players.filter(function (p) { return p.id !== game.winner; }).map(function (p) {
+        return '<div class="result-line"><span>' + esc(p.name) + '</span><span>' + p.hand.length + " cards left</span></div>";
+      }).join("");
+    recordBotResult(game);
+    $("play-again").classList.toggle("hidden", spectating || !isHost());
+    $("result-wait").classList.toggle("hidden", isHost() && !spectating);
+    return;
+  }
   var rows = game.finishOrder.map(function (pid, i) {
     var p = game.players.find(function (x) { return x.id === pid; });
     var medal = ["🥇", "🥈", "🥉"][i] || "✅";
@@ -2021,6 +2163,23 @@ $("settings-save").onclick = function () {
   } else apply();
 };
 wirePhotoInput("settings-photo", "settings-avatar");
+window.selectedGameType = "thulla"; window.selectedPrivate = false;
+function paintCreateOptions() {
+  $("game-thulla").className = window.selectedGameType === "thulla" ? "" : "secondary";
+  $("game-bluff").className = window.selectedGameType === "bluff" ? "" : "secondary";
+  $("room-open").className = !window.selectedPrivate ? "" : "secondary";
+  $("room-private").className = window.selectedPrivate ? "" : "secondary";
+  $("room-type-note").textContent = window.selectedPrivate
+    ? "Private room will NOT show in the list. Only invite code / invite can join."
+    : "Open room will show in the Open rooms list.";
+  $("create-room").textContent = "Create " + (window.selectedPrivate ? "Private " : "Open ") +
+    (window.selectedGameType === "bluff" ? "Bluff" : "Thulla") + " Room";
+}
+$("game-thulla").onclick = function () { window.selectedGameType = "thulla"; paintCreateOptions(); };
+$("game-bluff").onclick = function () { window.selectedGameType = "bluff"; paintCreateOptions(); };
+$("room-open").onclick = function () { window.selectedPrivate = false; paintCreateOptions(); };
+$("room-private").onclick = function () { window.selectedPrivate = true; paintCreateOptions(); };
+paintCreateOptions();
 $("create-room").onclick = createRoom;
 document.querySelectorAll("[data-cardsize]").forEach(function (b) {
   b.onclick = function () {
