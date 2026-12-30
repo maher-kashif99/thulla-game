@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="10.0";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="10.1";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){location.replace(location.pathname+"?v="+window.APP_VERSION+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -36,6 +36,13 @@
   .avatar-wrap .presence { position:absolute; right:-1px; bottom:-1px; width:12px; height:12px;
     border-radius:50%; border:2px solid #0b3d24; background:#666; }
   .avatar-wrap .presence.on { background:#4ade80; box-shadow:0 0 8px #4ade80; }
+  .player-no-badge { position:absolute; top:-7px; left:-7px; z-index:2; min-width:21px; height:21px;
+    padding:0 5px; border-radius:999px; background:#ffd54d; color:#3a2a00; border:2px solid #0b3d24;
+    display:inline-flex; align-items:center; justify-content:center; font-size:12px; font-weight:900;
+    line-height:1; box-shadow:0 2px 8px rgba(0,0,0,.45); }
+  .player-no-inline { display:inline-flex; align-items:center; justify-content:center; min-width:21px; height:21px;
+    padding:0 5px; margin-right:6px; border-radius:999px; background:#ffd54d; color:#3a2a00;
+    font-size:12px; font-weight:900; line-height:1; vertical-align:middle; }
   .status-text { font-size:12px; } .status-text.on { color:#4ade80; font-weight:700; }
   .status-text.off { opacity:.65; }
   .card-box h2 { margin:0 0 10px; font-size:16px; color:#ffd54d; }
@@ -365,7 +372,7 @@
       <div class="trick" id="trick"></div>
     </div>
     <div class="turn-banner" id="turn-banner"></div>
-    <div class="hand-label"><span>Your cards</span><span id="hand-count"></span></div>
+    <div class="hand-label"><span id="your-player-label">Your cards</span><span id="hand-count"></span></div>
     <div class="hand" id="hand"></div>
     <div class="row">
       <button id="throw-card" class="hidden">Throw selected card</button>
@@ -621,11 +628,16 @@ function saveMe() {
   if (me.photo) localStorage.setItem("thulla-photo", me.photo);
   else localStorage.removeItem("thulla-photo");
 }
-function avatarPresenceHtml(name, photo, online, pid) {
+function avatarPresenceHtml(name, photo, online, pid, playerNo) {
   var eq = "";
   try { var p = pid ? (window.playersDir || {})[pid] : null; if (p && p.equipped) eq = p.equipped; } catch (e) {}
   return '<span class="avatar-wrap">' + avatarHtml(name, photo, false, eq) +
+    (playerNo ? '<span class="player-no-badge">' + playerNo + '</span>' : "") +
     '<span class="presence' + (online ? " on" : "") + '"></span></span>';
+}
+function setYourPlayerLabel(idx) {
+  var el = $("your-player-label"); if (!el) return;
+  el.innerHTML = (idx >= 0 ? '<span class="player-no-inline">' + (idx + 1) + '</span>' : "") + "Your cards";
 }
 function avatarHtml(name, photo, big, equipped) {
   var frameCls = (equipped && /^[a-z0-9-]{1,30}$/.test(equipped)) ? " frame-" + esc(equipped) : "";
@@ -701,6 +713,33 @@ function cardHtml(card, extraClass) {
 }
 
 /* ---------- presence ---------- */
+var ONLINE_WINDOW_MS = 45000;
+var RESERVE_IGNORE_MS = 10 * 60 * 1000;
+function isFreshOnline(onlineAt, now) {
+  var age = (now || Date.now()) - (onlineAt || 0);
+  return age < ONLINE_WINDOW_MS && age > -ONLINE_WINDOW_MS;
+}
+function reserveIgnoreStorageKey() { return "thulla-reserve-ignore-" + (me.id || "guest"); }
+function loadReserveIgnores() {
+  try { return JSON.parse(localStorage.getItem(reserveIgnoreStorageKey()) || "{}") || {}; }
+  catch (e) { return {}; }
+}
+function saveReserveIgnore(toId, until) {
+  if (!toId || !until) return;
+  var map = loadReserveIgnores(), now = Date.now();
+  Object.keys(map).forEach(function (id) { if (!(map[id] > now)) delete map[id]; });
+  if (until > now) map[toId] = Math.max(map[toId] || 0, until); else delete map[toId];
+  try { localStorage.setItem(reserveIgnoreStorageKey(), JSON.stringify(map)); } catch (e) {}
+}
+function reserveIgnoreUntil(toId) {
+  var now = Date.now(), until = loadReserveIgnores()[toId] || 0;
+  var target = allPlayers.find(function (p) { return p.id === toId; });
+  if (target && target.reserveIgnoreUntil) until = Math.max(until, target.reserveIgnoreUntil[me.id] || 0);
+  var mine = (window.playersDir || {})[me.id];
+  if (mine && mine.reserveIgnoredBy) until = Math.max(until, mine.reserveIgnoredBy[toId] || 0);
+  if (until > now) saveReserveIgnore(toId, until);
+  return until > now ? until : 0;
+}
 function heartbeat() {
   if (!me.name) return;
   db.collection("players").doc(me.id).set({
@@ -709,7 +748,7 @@ function heartbeat() {
     voice: (voiceOn && roomCode && !botMode) ? roomCode : ""
   }, { merge: true }).catch(function () {});
 }
-setInterval(heartbeat, 30000);
+setInterval(heartbeat, 15000);
 function markOfflineNow() {
   if (me.name && !OFFLINE) db.collection("players").doc(me.id).set({ onlineAt: 0, room: "", voice: "" }, { merge: true }).catch(function () {});
 }
@@ -777,7 +816,7 @@ function listenLobbyData() {
         db.collection("invites").doc(d.id).update({ status: "expired" }).catch(function () {});
         return;
       }
-      pending[d.id] = { id: d.id, roomCode: inv.roomCode || "", fromName: inv.fromName || "A friend", createdAt: inv.createdAt || 0, expiresAt: expiresAt, type: inv.type || "invite" };
+      pending[d.id] = { id: d.id, roomCode: inv.roomCode || "", fromId: inv.fromId || "", fromName: inv.fromName || "A friend", createdAt: inv.createdAt || 0, expiresAt: expiresAt, type: inv.type || "invite" };
       window._notifiedInvites = window._notifiedInvites || {};
       if (!window._notifiedInvites[d.id]) {
         window._notifiedInvites[d.id] = true;
@@ -791,6 +830,23 @@ function listenLobbyData() {
     }
     showNextInvite();
   }));
+  lobbyUnsubs.push(db.collection("invites").where("fromId", "==", me.id).onSnapshot(function (snap) {
+    var changed = false;
+    snap.forEach(function (d) {
+      var inv = d.data();
+      if (inv.type !== "reservation" || (inv.status !== "ignored" && inv.status !== "declined")) return;
+      var until = inv.ignoreUntil || ((inv.ignoredAt || inv.createdAt || 0) + RESERVE_IGNORE_MS);
+      if (!(until > Date.now()) || !inv.toId) return;
+      if (reserveIgnoreUntil(inv.toId) < until) { saveReserveIgnore(inv.toId, until); changed = true; }
+      if (reservedIds[inv.toId]) { delete reservedIds[inv.toId]; changed = true; }
+      window._notifiedReserveIgnore = window._notifiedReserveIgnore || {};
+      if (!window._notifiedReserveIgnore[d.id]) {
+        window._notifiedReserveIgnore[d.id] = true;
+        toast("Reservation ignored — you can reserve this player again in 10 minutes");
+      }
+    });
+    if (changed) { lastOnlineKey = ""; renderOnline(); }
+  }, function () {}));
 }
 function showNextInvite() {
   if (currentInvite) return;
@@ -887,8 +943,11 @@ function applyPlayers(snap) {
   snap.forEach(function (d) {
     var p = d.data();
     if (!p.name || !p.username) return; // demo/old users hidden
-    var online = now - (p.onlineAt || 0) < 180000;
-    var entry = { id: d.id, name: p.name, username: p.username || "", photo: p.photo || "", room: p.room || "", voice: p.voice || "", online: online, onlineAt: p.onlineAt || 0 };
+    var online = isFreshOnline(p.onlineAt, now);
+    var entry = { id: d.id, name: p.name, username: p.username || "", photo: p.photo || "",
+      room: online ? (p.room || "") : "", voice: online ? (p.voice || "") : "",
+      online: online, onlineAt: p.onlineAt || 0,
+      reserveIgnoreUntil: p.reserveIgnoreUntil || {}, reserveIgnoredBy: p.reserveIgnoredBy || {} };
     if (d.id !== me.id) {
       allPlayers.push(entry);
       if (online) onlinePlayers.push(entry);
@@ -964,7 +1023,24 @@ function resyncRoomFromServer(code) {
   });
 }
 setInterval(pollRoom, 12000);
-setInterval(function () { if (me.name && !document.hidden) renderOnline(); }, 30000);
+function refreshPresenceAges() {
+  var now = Date.now(), changed = false;
+  allPlayers.forEach(function (p) {
+    var online = isFreshOnline(p.onlineAt, now);
+    if (p.online !== online) changed = true;
+    p.online = online;
+    if (!online && (p.room || p.voice)) { p.room = ""; p.voice = ""; changed = true; }
+    var dir = (window.playersDir || {})[p.id];
+    if (dir && !online && (dir.room || dir.voice)) { dir.room = ""; dir.voice = ""; changed = true; }
+  });
+  onlinePlayers = allPlayers.filter(function (p) { return p.online; });
+  if (changed) {
+    prevOnlineIds = {};
+    onlinePlayers.forEach(function (p) { prevOnlineIds[p.id] = p; });
+    lastOnlineKey = ""; renderOnline(); renderInviteList(); renderVoice(); connectVoicePeers();
+  } else renderOnline(); // reserve-ignore minute text / last-seen age
+}
+setInterval(function () { if (me.name && !document.hidden) refreshPresenceAges(); }, 5000);
 setInterval(function(){ if (!document.hidden) pollLobbyData(); }, 60000);
 document.addEventListener("visibilitychange", function () {
   if (!document.hidden) { heartbeat(); pollLobbyData(); pollRoom(); if (voiceOn) connectVoicePeers(); }
@@ -979,8 +1055,10 @@ function renderOnline() {
   if (!$("online-list")) return;
   var key = Object.keys(playersDir).sort().map(function (id) {
     var p = playersDir[id];
-    var onlineNow = Date.now() - (p.onlineAt || 0) < 180000;
-    return id + ":" + (onlineNow ? 1 : Math.floor((Date.now() - (p.onlineAt || 0)) / 60000)) + ":" + (p.room || "") + ":" + (reservedIds[id] ? 1 : 0);
+    var onlineNow = isFreshOnline(p.onlineAt);
+    var ignoreLeft = Math.max(0, Math.ceil((reserveIgnoreUntil(id) - Date.now()) / 60000));
+    return id + ":" + (onlineNow ? 1 : Math.floor((Date.now() - (p.onlineAt || 0)) / 60000)) + ":" +
+      (onlineNow ? (p.room || "") : "") + ":" + (reservedIds[id] ? 1 : 0) + ":" + ignoreLeft;
   }).join("|");
   if (key === lastOnlineKey) return;
   lastOnlineKey = key;
@@ -1003,10 +1081,12 @@ function renderOnline() {
     var status = p.online
       ? '<span class="status-text on">🟢 Online' + (p.room ? " — in a room" : "") + "</span>"
       : '<span class="status-text off">⚪ Offline — last seen ' + lastSeenText(p.onlineAt) + "</span>";
+    var ignoreUntil = reserveIgnoreUntil(p.id);
+    var ignoreMins = Math.max(1, Math.ceil((ignoreUntil - Date.now()) / 60000));
     var reserveBtn = (p.online && p.room && p.room !== roomCode)
       ? '<button class="small" style="margin-left:auto" data-reserve="' + p.id + '"' +
-        (reservedIds[p.id] ? " disabled" : "") + ">" +
-        (reservedIds[p.id] ? "Reserved ✓" : "Reserve") + "</button>"
+        (reservedIds[p.id] || ignoreUntil ? " disabled" : "") + ">" +
+        (ignoreUntil ? "Ignored · wait " + ignoreMins + "m" : reservedIds[p.id] ? "Reserved ✓" : "Reserve") + "</button>"
       : "";
     return '<div class="player-line">' + avatarPresenceHtml(p.name, p.photo, p.online, p.id) +
       "<span>" + esc(p.name) +
@@ -1026,15 +1106,15 @@ function renderOnline() {
   });
 }
 /* Presence: a player counts as present in a room only if their heartbeat
-   is fresh (<2 min) and says they are in that room. Someone who closed
-   the app without leaving (stale player sitting in a lobby) is not. */
+   is fresh (within 45 seconds) and says they are in that room. Someone who
+   closed the app without leaving (stale player sitting in a lobby) is not. */
 function playerPresentInRoom(p, code) {
   if (p.id === me.id) return code === roomCode;
   var info = (window.playersDir || {})[p.id];
-  return !!(info && info.room === code && Date.now() - (info.onlineAt || 0) < 5 * 60 * 1000);
+  return !!(info && info.room === code && isFreshOnline(info.onlineAt));
 }
 var _pruneAt = {};
-/* Remove stale (offline >2 min) players from a lobby room. Room continues
+/* Remove stale (heartbeat older than 45s, after grace) players from a lobby room. Room continues
    with remaining players; if host was removed, next player becomes host;
    if nobody is left, room is deleted. Transaction = race-safe. */
 function pruneStalePlayers(code, r) {
@@ -1197,6 +1277,12 @@ function sendInvite(toId) {
 
 
 function sendReservation(toId) {
+  var ignoreUntil = reserveIgnoreUntil(toId);
+  if (ignoreUntil) {
+    toast("This player ignored your reservation — try again in " +
+      Math.max(1, Math.ceil((ignoreUntil - Date.now()) / 60000)) + " minutes");
+    lastOnlineKey = ""; renderOnline(); return;
+  }
   if (reservedIds[toId]) return;
   reservedIds[toId] = true; lastOnlineKey = ""; renderOnline();
   db.collection("invites").add({
@@ -1505,13 +1591,13 @@ function wireEmojiChat() {
     if (input) input.onkeydown = function (e) { if (e.key === "Enter") sendChat(where); };
   });
 }
-function playerNoLabel(idx, name) { return "Player " + (idx + 1) + " · " + name; }
+function playerNoLabel(idx, name) { return "#" + (idx + 1) + " " + name; }
 function nextTurnLabel(game) {
   if (!game || !game.players || game.status !== "playing") return "";
   for (var step = 1; step <= game.players.length; step++) {
     var i = (game.turn + step) % game.players.length;
     var pl = game.players[i];
-    if (!pl.out && pl.hand && pl.hand.length) return " · Next: Player " + (i + 1);
+    if (!pl.out && pl.hand && pl.hand.length) return " · Next: #" + (i + 1);
   }
   return "";
 }
@@ -1529,8 +1615,8 @@ function renderRoom() {
     $("lobby-players").innerHTML = room.players.map(function (p, pIdx) {
       var info = playerInfo(p.id, p);
       var isOn = p.id === me.id || onlinePlayers.some(function (x) { return x.id === p.id; });
-      return '<div class="player-line">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id) +
-        "<span><b>Player " + (pIdx + 1) + "</b> · " + esc(info.name) +
+      return '<div class="player-line">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id, pIdx + 1) +
+        "<span><b>" + esc(info.name) + "</b>" +
         (info.username ? '<br><span class="uname">@' + esc(info.username) + "</span>" : "") + "</span>" +
         (p.id === room.hostId ? '<span class="badge">host</span>' : "") +
         (p.id === me.id ? '<span class="badge">you</span>' : "") + "</div>";
@@ -1745,8 +1831,8 @@ function renderBluff(game) {
     var cls = "opp" + (game.turn === i && game.status === "playing" ? " turn" : "") + (p.out ? " out" : "");
     var info = playerInfo(p.id, p);
     var isOn = onlinePlayers.some(function (x) { return x.id === p.id; });
-    return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id) +
-       '<div class="nm">Player ' + (i + 1) + ' · ' + esc(p.name) + '</div><div class="ct">' + (p.out ? "✅ Safe #" + (p.finish || "") : p.hand.length + " cards") + '</div></div>';
+    return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id, i + 1) +
+       '<div class="nm">' + esc(p.name) + '</div><div class="ct">' + (p.out ? "✅ Safe #" + (p.finish || "") : p.hand.length + " cards") + '</div></div>';
   }).join("");
   $("event").textContent = game.event || "";
   var trickEl = $("trick"); trickEl.className = "trick";
@@ -1763,8 +1849,9 @@ function renderBluff(game) {
     (shown ? '<div style="display:flex;gap:8px;justify-content:center;margin-top:10px;flex-wrap:wrap">' + shown + "</div>" : "");
   var myTurn = game.status === "playing" && game.turn === myIdx && !spectating;
   var turnPlayer = game.players[game.turn];
+  setYourPlayerLabel(myIdx);
   $("turn-banner").textContent = (spectating ? "👀 Watch mode — " : "") +
-    (turnPlayer ? "Player " + (game.turn + 1) + " · " + turnPlayer.name + "'s turn" + nextTurnLabel(game) : "") +
+    (turnPlayer ? "#" + (game.turn + 1) + " " + turnPlayer.name + "'s turn" + nextTurnLabel(game) : "") +
     (myTurn ? " ⭐ Your turn — select 1-4 cards, claim, Play / Challenge / Pass" : "");
   var meP = game.players[myIdx];
   bluffSelected = bluffSelected.filter(function (i) { return meP && i < meP.hand.length; });
@@ -1847,8 +1934,8 @@ function renderGame(game) {
     var label = p.out ? "✅ Safe" : p.hand.length + " cards";
     var info = playerInfo(p.id, p);
     var isOn = onlinePlayers.some(function (x) { return x.id === p.id; });
-    return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id) +
-      '<div class="nm">Player ' + (i + 1) + ' · ' + esc(p.name) + '</div><div class="ct">' + label + "</div></div>";
+    return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id, i + 1) +
+      '<div class="nm">' + esc(p.name) + '</div><div class="ct">' + label + "</div></div>";
   }).join("");
 
   $("event").textContent = game.event || "";
@@ -1868,7 +1955,8 @@ function renderGame(game) {
 
   var myTurn = game.status === "playing" && game.turn === myIdx;
   var turnPlayer = game.players[game.turn];
-  $("turn-banner").textContent = (turnPlayer ? "Player " + (game.turn + 1) + " · " + turnPlayer.name + "'s turn" + nextTurnLabel(game) : "") +
+  setYourPlayerLabel(myIdx);
+  $("turn-banner").textContent = (turnPlayer ? "#" + (game.turn + 1) + " " + turnPlayer.name + "'s turn" + nextTurnLabel(game) : "") +
     (myTurn ? " ⭐ Your turn — tap a card" : "");
 
   var meP = game.players[myIdx];
@@ -1895,7 +1983,7 @@ function renderGame(game) {
   if (meP && meP.out) $("turn-banner").textContent = "✅ You are safe! Watching the game…";
   if (spectating) {
     $("turn-banner").textContent = "👀 Watch mode — " +
-      (turnPlayer ? "Player " + (game.turn + 1) + " · " + turnPlayer.name + "'s turn" + nextTurnLabel(game) : "");
+      (turnPlayer ? "#" + (game.turn + 1) + " " + turnPlayer.name + "'s turn" + nextTurnLabel(game) : "");
     ($("hand-count")||{}).textContent = "";
     $("hand").innerHTML = '<div class="empty">You are spectating this game</div>';
   }
@@ -2099,7 +2187,7 @@ setInterval(function () {
         if (id === turnPlayer.id) return false;
         if (id === me.id) return true;
         var info = (window.playersDir || {})[id];
-        return info && Date.now() - (info.onlineAt || 0) < 180000;
+        return info && isFreshOnline(info.onlineAt);
       }).sort();
     if (!present.length || present[0] !== me.id) return; // one deterministic bot player
     turnWatch = { key: "", since: 0 };
@@ -2179,7 +2267,7 @@ function renderVoice() {
     var inVoice = (room.players || []).filter(function (p) {
       if (p.id === me.id) return voiceOn;
       var found = allPlayers.find(function (x) { return x.id === p.id; });
-      return found && found.voice === roomCode;
+      return found && found.online && found.voice === roomCode;
     });
     var dbg = "Mic: " + (localStream ? "OK" : "off") + " | Remote audio: " + (window._remoteAudio ? "received" : "not yet") + Object.keys(voicePeers).map(function (pid) {
       var pc = voicePeers[pid].pc;
@@ -2302,7 +2390,7 @@ function connectVoicePeers() {
   if (!voiceOn || !room) return;
   Object.keys(voicePeers).forEach(function (pid) {
     var found = allPlayers.find(function (x) { return x.id === pid; });
-    if (!found || found.voice !== roomCode) {
+    if (!found || !found.online || found.voice !== roomCode) {
       try { voicePeers[pid].pc.close(); } catch (e) {}
       delete voicePeers[pid]; delete analysers[pid]; delete speakingNow[pid];
       var a = document.getElementById("voice-audio-" + pid);
@@ -2312,7 +2400,7 @@ function connectVoicePeers() {
   (room.players || []).forEach(function (p) {
     if (p.id === me.id) return;
     var found = allPlayers.find(function (x) { return x.id === p.id; });
-    if (found && found.voice === roomCode) connectToPeer(p.id);
+    if (found && found.online && found.voice === roomCode) connectToPeer(p.id);
   });
   renderVoice();
 }
@@ -2714,9 +2802,21 @@ $("invite-accept").onclick = function () {
 $("invite-decline").onclick = function () {
   $("invite-pop").classList.add("hidden");
   if (currentInvite) {
-    db.collection("invites").doc(currentInvite.id).update({ status: "declined" }).catch(function () {});
-    if (window._pendingInvites) delete window._pendingInvites[currentInvite.id];
-    currentInvite = null;
+    var inv = currentInvite; currentInvite = null;
+    if (inv.type === "reservation" && inv.fromId) {
+      var until = Date.now() + RESERVE_IGNORE_MS;
+      db.collection("invites").doc(inv.id).update({
+        status: "ignored", ignoredAt: Date.now(), ignoreUntil: until
+      }).catch(function () {});
+      var mine = {}; mine[inv.fromId] = until;
+      db.collection("players").doc(me.id).set({ reserveIgnoreUntil: mine }, { merge: true }).catch(function () {});
+      var theirs = {}; theirs[me.id] = until;
+      db.collection("players").doc(inv.fromId).set({ reserveIgnoredBy: theirs }, { merge: true }).catch(function () {});
+      toast("Ignored — this player cannot reserve you for 10 minutes");
+    } else {
+      db.collection("invites").doc(inv.id).update({ status: "declined" }).catch(function () {});
+    }
+    if (window._pendingInvites) delete window._pendingInvites[inv.id];
     showNextInvite();
   }
 };
@@ -2939,8 +3039,14 @@ else if (me.username) {
     snap.forEach(function (d) {
       var p = d.data();
       if (!p.name || !p.username) return;
-      dir[d.id] = p;
-      parts.push([d.id, p.name, p.username || "", p.room || "", (p.photo || "").length].join());
+      var fresh = isFreshOnline(p.onlineAt);
+      dir[d.id] = Object.assign({}, p, {
+        room: fresh ? (p.room || "") : "",
+        voice: fresh ? (p.voice || "") : ""
+      });
+      parts.push([d.id, p.name, p.username || "", fresh ? 1 : 0, dir[d.id].room, dir[d.id].voice,
+        JSON.stringify(p.reserveIgnoreUntil || {}), JSON.stringify(p.reserveIgnoredBy || {}),
+        (p.photo || "").length].join());
     });
     window.playersDir = dir;
     var next = parts.sort().join("|");
