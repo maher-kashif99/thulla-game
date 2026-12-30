@@ -1822,8 +1822,8 @@ function startVoice() {
     voiceStarting = false;
     toast("Microphone is not supported on this device"); return;
   }
-  navigator.mediaDevices.getUserMedia({ audio: {
-    echoCancellation: true, noiseSuppression: true, autoGainControl: true } }).then(function (stream) {
+  (window._iosMicStream ? Promise.resolve(window._iosMicStream) : navigator.mediaDevices.getUserMedia({ audio: {
+    echoCancellation: true, noiseSuppression: true, autoGainControl: true } })).then(function (stream) {
     if (attempt !== voiceAttempt || roomCode !== voiceRoom || botMode || spectating) {
       stream.getTracks().forEach(function (t) { t.stop(); });
       return;
@@ -2409,7 +2409,15 @@ else if (me.username) {
     document.querySelectorAll("audio[id^='voice-audio-']").forEach(function (el) { el.play().catch(function () {}); });
     window._iosAudioUnlocked = true;
     gate.classList.add("hidden");
-    if (typeof startVoice === "function" && roomCode) startVoice();
+    // iOS: mic permission must be asked inside this tap, before joining room
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+        .then(function (stream) {
+          window._iosMicStream = stream;
+          toast("🎤 Microphone allowed");
+          if (typeof startVoice === "function" && roomCode) startVoice();
+        }).catch(function (e) { toast("🎤 Microphone not allowed: " + (e && e.name || e)); });
+    }
     toast("Sound enabled. Join a room and tap Mic if voice does not start");
   };
 })();
