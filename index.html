@@ -199,6 +199,7 @@
   <button class="menu-item" id="menu-bots">🤖 Play with Bots</button>
   <button class="menu-item" id="menu-shop">🛍️ Shop & Inventory</button>
   <button class="menu-item" id="menu-howto">📖 How to Play</button>
+  <button class="menu-item" id="menu-get-apk">📥 Get APK File</button>
   <button class="menu-item" id="menu-logout">🚪 Log Out</button>
   <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana</div>
 </aside>
@@ -2641,6 +2642,7 @@ function setBluffDecks(n) {
 $("bluff-deck-1").onclick = function () { setBluffDecks(1); };
 $("bluff-deck-2").onclick = function () { setBluffDecks(2); };
 $("play-again").onclick = playAgain;
+var ga = $("menu-get-apk"); if (ga) ga.onclick = function () { window.location.href = "https://github.com/maher-kashif99/thulla-game/raw/main/Thulla-Game.apk"; };
 $("menu-logout").onclick = function () {
   openDrawer(false);
   if (roomCode) leaveRoom(true);
