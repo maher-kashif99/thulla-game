@@ -402,7 +402,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=9.0"></script>
+<script src="game-engine.js?v=9.1"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -545,14 +545,14 @@ function saveMe() {
   if (me.photo) localStorage.setItem("thulla-photo", me.photo);
   else localStorage.removeItem("thulla-photo");
 }
-function avatarPresenceHtml(name, photo, online) {
+function avatarPresenceHtml(name, photo, online, pid) {
   var eq = "";
-  try { Object.keys(window.playersDir || {}).forEach(function (id) { var p = window.playersDir[id]; if (p && p.name === name && p.equipped) eq = p.equipped; }); } catch (e) {}
+  try { var p = pid ? (window.playersDir || {})[pid] : null; if (p && p.equipped) eq = p.equipped; } catch (e) {}
   return '<span class="avatar-wrap">' + avatarHtml(name, photo, false, eq) +
     '<span class="presence' + (online ? " on" : "") + '"></span></span>';
 }
 function avatarHtml(name, photo, big, equipped) {
-  var frameCls = equipped ? " frame-" + equipped : "";
+  var frameCls = (equipped && /^[a-z0-9-]{1,30}$/.test(equipped)) ? " frame-" + esc(equipped) : "";
   if (photo && /^(data:image\/(png|jpeg|jpg|webp);base64,|https:\/\/)/.test(photo))
     return '<img class="avatar' + (big ? " big" : "") + frameCls + '" src="' + esc(photo) + '" alt="">';
   var initial = (name || "?").trim().charAt(0).toUpperCase() || "?";
@@ -695,7 +695,7 @@ function listenLobbyData() {
       var inv = d.data();
       if (inv.status !== "pending") return;
       var expiresAt = inv.expiresAt || ((inv.createdAt || 0) + 10000);
-      if (Date.now() > expiresAt) {
+      if (Date.now() > expiresAt + 60000) { // clock-skew tolerance
         db.collection("invites").doc(d.id).update({ status: "expired" }).catch(function () {});
         return;
       }
@@ -719,7 +719,7 @@ function showNextInvite() {
   var now = Date.now();
   var list = Object.keys(window._pendingInvites || {})
     .map(function (id) { return window._pendingInvites[id]; })
-    .filter(function (inv) { return now < (inv.expiresAt || inv.createdAt + 10000); })
+    .filter(function (inv) { return now < (inv.expiresAt || inv.createdAt + 10000) + 60000; })
     // Regular invites wait until you are out of a room; a reservation is
     // meant for someone already in a room, so it shows right away.
     .filter(function (inv) { return inv.type === "reservation" || !(roomCode && !botMode && !spectating); })
@@ -738,7 +738,7 @@ function showNextInvite() {
   $("invite-pop").classList.remove("hidden");
   // Auto-dismiss when the 10-second invite expires.
   var shownId = currentInvite.id;
-  var waitMs = Math.max(0, (currentInvite.expiresAt || now + 10000) - now);
+  var waitMs = Math.max(10000, (currentInvite.expiresAt || now + 10000) - now);
   setTimeout(function () {
     if (currentInvite && currentInvite.id === shownId) {
       db.collection("invites").doc(shownId).update({ status: "expired" }).catch(function () {});
@@ -809,7 +809,7 @@ function applyPlayers(snap) {
   snap.forEach(function (d) {
     var p = d.data();
     if (!p.name || !p.username) return; // demo/old users hidden
-    var online = now - (p.onlineAt || 0) < 90000;
+    var online = now - (p.onlineAt || 0) < 180000;
     var entry = { id: d.id, name: p.name, username: p.username || "", photo: p.photo || "", room: p.room || "", voice: p.voice || "", online: online, onlineAt: p.onlineAt || 0 };
     if (d.id !== me.id) {
       allPlayers.push(entry);
@@ -876,9 +876,10 @@ function pollRoom() {
   }).catch(function () {});
 }
 setInterval(pollRoom, 12000);
-setInterval(pollLobbyData, 30000);
+setInterval(function(){ if (!document.hidden) pollLobbyData(); }, 60000);
 document.addEventListener("visibilitychange", function () {
-  if (!document.hidden) { heartbeat(); pollLobbyData(); pollRoom(); }
+  if (!document.hidden) { heartbeat(); pollLobbyData(); pollRoom(); if (voiceOn) connectVoicePeers(); }
+  else heartbeat(); // fresh timestamp before backgrounding (WhatsApp etc.)
 });
 window.addEventListener("focus", function () { heartbeat(); pollLobbyData(); pollRoom(); });
 window.addEventListener("pageshow", function () { heartbeat(); pollLobbyData(); pollRoom(); });
@@ -889,7 +890,7 @@ function renderOnline() {
   if (!$("online-list")) return;
   var key = Object.keys(playersDir).sort().map(function (id) {
     var p = playersDir[id];
-    var onlineNow = Date.now() - (p.onlineAt || 0) < 90000;
+    var onlineNow = Date.now() - (p.onlineAt || 0) < 180000;
     return id + ":" + (onlineNow ? 1 : Math.floor((Date.now() - (p.onlineAt || 0)) / 60000)) + ":" + (p.room || "") + ":" + (reservedIds[id] ? 1 : 0);
   }).join("|");
   if (key === lastOnlineKey) return;
@@ -918,7 +919,7 @@ function renderOnline() {
         (reservedIds[p.id] ? " disabled" : "") + ">" +
         (reservedIds[p.id] ? "Reserved ✓" : "Reserve") + "</button>"
       : "";
-    return '<div class="player-line">' + avatarPresenceHtml(p.name, p.photo, p.online) +
+    return '<div class="player-line">' + avatarPresenceHtml(p.name, p.photo, p.online, p.id) +
       "<span>" + esc(p.name) +
       (p.username ? ' <span class="uname">@' + esc(p.username) + "</span>" : "") +
       "<br>" + status + "</span>" + reserveBtn + "</div>";
@@ -941,7 +942,7 @@ function renderOnline() {
 function playerPresentInRoom(p, code) {
   if (p.id === me.id) return code === roomCode;
   var info = (window.playersDir || {})[p.id];
-  return !!(info && info.room === code && Date.now() - (info.onlineAt || 0) < 2 * 60 * 1000);
+  return !!(info && info.room === code && Date.now() - (info.onlineAt || 0) < 5 * 60 * 1000);
 }
 var _pruneAt = {};
 /* Remove stale (offline >2 min) players from a lobby room. Room continues
@@ -1006,7 +1007,7 @@ function cleanupStaleRoom(code, r) {
   if (!someonePresent) {
     // All humans inactive/left: end the room. Bots must never keep a
     // game going on their own. 2-min grace covers join/heartbeat lag.
-    if (last > 0 && Date.now() - last > 2 * 60 * 1000) {
+    if (last > 0 && Date.now() - last > 10 * 60 * 1000) {
       db.collection("rooms").doc(code).delete().catch(function () {});
       return true;
     }
@@ -1319,7 +1320,7 @@ function playerInfo(pid, fallback) {
 function renderMyProfile() {
   var el = $("my-profile");
   if (!el) return;
-  el.innerHTML = '<div class="player-line">' + avatarPresenceHtml(me.name, me.photo, true) +
+  el.innerHTML = '<div class="player-line">' + avatarPresenceHtml(me.name, me.photo, true, me.id) +
     "<span><b>" + esc(me.name) + '</b> <span class="uname">@' + esc(me.username) + "</span>" +
     '<br><span class="status-text on">🟢 Online</span> ' + (function(){ var sh = (typeof shopState === "function") ? shopState() : {}; var it = (typeof SHOP_ITEMS !== "undefined" && sh[sh.equipped]) ? SHOP_ITEMS.find(function(x){ return x.id === sh.equipped; }) : null; return it ? '<span class="badge">' + it.icon + " " + it.name + "</span>" : ""; })() + '</span>' +
     '<span class="badge">your ID</span></div>';
@@ -1430,7 +1431,7 @@ function renderRoom() {
     $("lobby-players").innerHTML = room.players.map(function (p) {
       var info = playerInfo(p.id, p);
       var isOn = p.id === me.id || onlinePlayers.some(function (x) { return x.id === p.id; });
-      return '<div class="player-line">' + avatarPresenceHtml(info.name, info.photo, isOn) +
+      return '<div class="player-line">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id) +
         "<span>" + esc(info.name) +
         (info.username ? '<br><span class="uname">@' + esc(info.username) + "</span>" : "") + "</span>" +
         (p.id === room.hostId ? '<span class="badge">host</span>' : "") +
@@ -1530,6 +1531,7 @@ function ensureAudio() {
 }
 document.addEventListener("touchstart", ensureAudio, { passive: true });
 document.addEventListener("click", ensureAudio);
+document.addEventListener("click", function () { if (!window._soundsUnlocked && typeof unlockGameSounds === "function") { window._soundsUnlocked = true; unlockGameSounds(); } });
 document.addEventListener("click", function () {
   document.querySelectorAll("audio[id^='voice-audio-']").forEach(function (a) {
     if (a.paused && speakerOn) a.play().catch(function () {});
@@ -1615,14 +1617,17 @@ function gameSounds(game) {
   var snap = { version: game.version, trick: game.trick.length, status: game.status, event: game.event || "" };
   if (prevGameSnap && snap.version !== prevGameSnap.version) {
     if (snap.event.indexOf("Thulla!") === 0) {
-      var wait = Math.max(0, (game.thullaAt || Date.now()) + 2000 - Date.now());
+      var wait = game.status === "finished" ? 0 : Math.max(0, (game.thullaAt || Date.now()) + 2000 - Date.now());
       thullaLockUntil = Date.now() + wait + 4900;
       var victimName = (game.event || "").replace("Thulla! ", "").split(" picks up")[0];
       var isConsecutive = (game.consecutiveThulla || 0) >= 2 ||
         (game.consecutiveThulla == null && window._lastThullaVictim === victimName);
       window._lastThullaVictim = victimName;
       // Shop "Special Thulla Sound" equipped: special sound on every thulla.
-      window._thullaSoundTimer = setTimeout(function () { if (room && room.game && room.game.bhabhi) return; if (window._specialSound || isConsecutive) soundAmmi(); else soundThulla(); }, wait);
+      window._thullaSoundTimer = setTimeout(function () {
+        if (window._specialSound || isConsecutive) soundAmmi(); else soundThulla();
+        if (game.status === "finished") { window._finishedThullaAt = Date.now(); setTimeout(stopGameSounds, 1500); }
+      }, wait);
     }
     else if (snap.status === "finished") soundWin();
     else soundCardThrow();
@@ -1639,7 +1644,7 @@ function renderBluff(game) {
     var cls = "opp" + (game.turn === i && game.status === "playing" ? " turn" : "");
     var info = playerInfo(p.id, p);
     var isOn = onlinePlayers.some(function (x) { return x.id === p.id; });
-    return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn) +
+    return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id) +
       '<div class="nm">' + esc(p.name) + '</div><div class="ct">' + p.hand.length + " cards</div></div>";
   }).join("");
   $("event").textContent = game.event || "";
@@ -1653,16 +1658,16 @@ function renderBluff(game) {
     : myTurn ? "⭐ Your turn — select 1-4 cards, claim, Play / Challenge / Pass"
     : (turnPlayer ? turnPlayer.name + "'s turn…" : "");
   var meP = game.players[myIdx];
-  bluffSelected = bluffSelected.filter(function (c) { return meP && meP.hand.indexOf(c) !== -1; });
+  bluffSelected = bluffSelected.filter(function (i) { return meP && i < meP.hand.length; });
   ($("hand-count")||{}).textContent = meP ? meP.hand.length + " cards" : "";
   $("hand").innerHTML = spectating ? '<div class="empty">You are spectating this game</div>'
-    : meP ? meP.hand.map(function (card) {
-        var sel = bluffSelected.indexOf(card) !== -1 ? " selected" : "";
-        return '<div data-bluff-card="' + card + '">' + cardHtml(card, (myTurn ? "legal" : "") + sel) + "</div>";
+    : meP ? meP.hand.map(function (card, idx) {
+        var sel = bluffSelected.indexOf(idx) !== -1 ? " selected" : "";
+        return '<div data-bluff-idx="' + idx + '">' + cardHtml(card, (myTurn ? "legal" : "") + sel) + "</div>";
       }).join("") : "";
-  $("hand").querySelectorAll("[data-bluff-card]").forEach(function (el) {
+  $("hand").querySelectorAll("[data-bluff-idx]").forEach(function (el) {
     el.onclick = function () {
-      var c = el.getAttribute("data-bluff-card");
+      var c = parseInt(el.getAttribute("data-bluff-idx"), 10);
       var i = bluffSelected.indexOf(c);
       if (i !== -1) bluffSelected.splice(i, 1);
       else if (bluffSelected.length < 4) bluffSelected.push(c);
@@ -1682,17 +1687,25 @@ function renderBluff(game) {
   $("bluff-challenge").onclick = function () { submitBluff("challenge"); };
   $("bluff-pass").onclick = function () { submitBluff("pass"); };
 }
-function submitBluff(action) {
+function submitBluff(action, pid, cards, claim) {
   if (spectating || !room || !room.game) return;
+  pid = pid || me.id;
+  if (window._bluffGuard && Date.now() - window._bluffGuard < 800) return;
   var game = JSON.parse(JSON.stringify(room.game));
   try {
     if (action === "play") {
-      if (!bluffSelected.length) { toast("Select 1-4 cards first"); return; }
-      E.bluffPlay(game, me.id, bluffSelected.slice(), $("bluff-claim").value);
-      bluffSelected = [];
-    } else if (action === "challenge") E.bluffChallenge(game, me.id);
-    else E.bluffPass(game, me.id);
+      var playCards = cards;
+      if (!playCards) {
+        if (!bluffSelected.length) { toast("Select 1-4 cards first"); return; }
+        var meHand = (game.players.find(function(p){return p.id===me.id;})||{}).hand || [];
+        playCards = bluffSelected.map(function(i){ return meHand[i]; }).filter(Boolean);
+      }
+      E.bluffPlay(game, pid, playCards, claim || $("bluff-claim").value);
+      if (pid === me.id) bluffSelected = [];
+    } else if (action === "challenge") E.bluffChallenge(game, pid);
+    else E.bluffPass(game, pid);
   } catch (e) { toast(e.message || "Invalid move"); return; }
+  window._bluffGuard = Date.now();
   var status = game.status === "finished" ? "finished" : "playing";
   room.game = game; room.status = status; renderRoom();
   if (botMode) return;
@@ -1720,7 +1733,7 @@ function renderGame(game) {
     var label = p.out ? "✅ Safe" : p.hand.length + " cards";
     var info = playerInfo(p.id, p);
     var isOn = onlinePlayers.some(function (x) { return x.id === p.id; });
-    return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn) +
+    return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id) +
       '<div class="nm">' + esc(p.name) + '</div><div class="ct">' + label + "</div></div>";
   }).join("");
 
@@ -1850,6 +1863,9 @@ function scheduleBots() {
 
 function submitMove(pid, card) {
   if (spectating) return;
+  var guardKey = (roomCode||"") + ":" + (room && room.game ? room.game.version : 0) + ":" + pid + ":" + card;
+  if (window._moveGuardKey === guardKey && Date.now() - (window._moveGuardAt||0) < 1000) return;
+  window._moveGuardKey = guardKey; window._moveGuardAt = Date.now();
   if (Date.now() < thullaLockUntil && pid === me.id) {
     toast("😂 Thulla! Wait for the sound to finish…"); return;
   }
@@ -1911,7 +1927,7 @@ function submitMove(pid, card) {
 var turnWatch = { key: "", since: 0 };
 setInterval(function () {
   var banner = $("away-timer");
-  if (!room || room.status !== "playing" || !room.game || room.game.type === "bluff" || spectating || botMode) {
+  if (!room || room.status !== "playing" || !room.game || spectating || botMode) {
     if (banner) banner.classList.add("hidden"); return;
   }
   var g = room.game;
@@ -1933,13 +1949,9 @@ setInterval(function () {
     banner.classList.remove("hidden");
     banner.textContent = "⏳ " + turnPlayer.name + " is away — bot will play in " + left + "s";
   }
-  // Bot is only temporary cover: if the away player has been offline
-  // over 5 minutes, bots stop playing in their place.
-  var awaySince = dir && dir.onlineAt ? Date.now() - dir.onlineAt : 0;
-  if (!inRoom && awaySince > 5 * 60 * 1000) {
-    if (banner) banner.textContent = "⏳ " + turnPlayer.name + " has left — waiting for players. Bot will not keep playing.";
-    return;
-  }
+  // Bot keeps covering an away player so the game never gets stuck,
+  // as long as at least one present human is running it (checked below).
+  // If ALL humans are inactive, cleanupStaleRoom deletes the room.
   if (left <= 0) {
     if (Date.now() < thullaLockUntil) return; // retry next tick, keep turnWatch
     var present = (room.players || []).map(function (p) { return p.id; })
@@ -1947,13 +1959,16 @@ setInterval(function () {
         if (id === turnPlayer.id) return false;
         if (id === me.id) return true;
         var info = (window.playersDir || {})[id];
-        return info && Date.now() - (info.onlineAt || 0) < 90000;
+        return info && Date.now() - (info.onlineAt || 0) < 180000;
       }).sort();
     if (!present.length || present[0] !== me.id) return; // one deterministic bot player
     turnWatch = { key: "", since: 0 };
     if (banner) banner.classList.add("hidden");
     toast("🤖 Bot played for " + turnPlayer.name);
-    submitMove(turnPlayer.id, botChoose(g, turnPlayer.id));
+    if (g.type === "bluff") {
+      if (g.lastPlay && g.lastPlay.pid !== turnPlayer.id) submitBluff("pass", turnPlayer.id);
+      else if (turnPlayer.hand.length) submitBluff("play", turnPlayer.id, [turnPlayer.hand[0]], E.rankOf(turnPlayer.hand[0]));
+    } else submitMove(turnPlayer.id, botChoose(g, turnPlayer.id));
   }
 }, 1000);
 function renderResult(game) {
@@ -1980,7 +1995,7 @@ function renderResult(game) {
     '</span><span style="color:#ffd54d;font-weight:800">BHABHI</span></div>');
   $("result-list").innerHTML = rows.join("");
   recordBotResult(game);
-  if (typeof stopGameSounds === "function") stopGameSounds();
+  if (typeof stopGameSounds === "function" && Date.now() - (window._finishedThullaAt || 0) > 1600) stopGameSounds();
   $("play-again").classList.toggle("hidden", spectating || !isHost());
   $("result-wait").classList.toggle("hidden", !spectating && isHost());
 }
@@ -2106,6 +2121,9 @@ function makePeer(pid) {
     tryPlay(); setTimeout(tryPlay, 800); setTimeout(tryPlay, 2000);
   };
   pc.onconnectionstatechange = function () {
+    if ((pc.connectionState === "failed" || pc.connectionState === "disconnected") && Date.now() - (window._voiceErrAt||0) > 15000) {
+      window._voiceErrAt = Date.now(); toast("🎤 Voice connection problem — retrying…");
+    }
     if (pc.connectionState === "failed" && me.id < pid) {
       pc.createOffer({ iceRestart: true }).then(function (offer) {
         return pc.setLocalDescription(offer);
@@ -2155,7 +2173,7 @@ function connectVoicePeers() {
   renderVoice();
 }
 function handleSignal(sig) {
-  try { handleSignalInner(sig); } catch (e) { /* drop malformed signal */ }
+  try { handleSignalInner(sig); } catch (e) { if (Date.now() - (window._voiceErrAt||0) > 15000) { window._voiceErrAt = Date.now(); toast("🎤 Voice signal error — retrying…"); } }
 }
 function handleSignalInner(sig) {
   if (!voiceOn || !roomCode || botMode || spectating) return;
@@ -2206,8 +2224,8 @@ function startVoice() {
     voiceStarting = false;
     toast("Microphone is not supported on this device"); return;
   }
-  (window._iosMicStream ? Promise.resolve(window._iosMicStream) : navigator.mediaDevices.getUserMedia({ audio: {
-    echoCancellation: true, noiseSuppression: true, autoGainControl: true } })).then(function (stream) {
+  (window._iosMicStream && window._iosMicStream.getAudioTracks().some(function(t){return t.readyState==="live";}) ? Promise.resolve(window._iosMicStream) : (window._iosMicStream = null, navigator.mediaDevices.getUserMedia({ audio: {
+    echoCancellation: true, noiseSuppression: true, autoGainControl: true } }))).then(function (stream) {
     if (attempt !== voiceAttempt || roomCode !== voiceRoom || botMode || spectating) {
       stream.getTracks().forEach(function (t) { t.stop(); });
       return;
@@ -2234,7 +2252,7 @@ function startVoice() {
       if (!voiceOn || !roomCode) return;
       voiceSignalRef().where("to", "==", me.id).get({ source: "server" })
         .then(onSignals).catch(function () {});
-    }, 3000);
+    }, 10000);
     connectVoicePeers();
     toast("🎙️ Voice connected");
     renderVoice();
@@ -2260,9 +2278,9 @@ function startVoice() {
     window._voiceSignalPoll = setInterval(function () {
       if (!voiceOn || !roomCode) return;
       voiceSignalRef().where("to", "==", me.id).get({ source: "server" }).then(onSignals2).catch(function () {});
-    }, 3000);
+    }, 10000);
     connectVoicePeers();
-    toast("🎧 Listening only — microphone not allowed");
+    toast("🎧 Listening only — mic not allowed. Tap Enable Mic to retry");
     renderVoice();
   });
 }
@@ -2280,7 +2298,8 @@ function stopVoice() {
   });
   voicePeers = {}; analysers = {}; speakingNow = {};
   heartbeat();
-  if (localStream) { localStream.getTracks().forEach(function (t) { t.stop(); }); localStream = null; }
+  if (localStream) { localStream.getTracks().forEach(function (t) { t.stop(); }); if (window._iosMicStream === localStream) window._iosMicStream = null; localStream = null; }
+  if (window._iosMicStream && !window._iosMicStream.getAudioTracks().some(function(t){return t.readyState==="live";})) window._iosMicStream = null;
   renderVoice();
 }
 function toggleVoice() { if (voiceOn) { stopVoice(); toast("Voice disconnected"); } else startVoice(); }
@@ -2308,9 +2327,10 @@ function claimUsername(username, pin) {
 }
 function finishSetup() {
   saveMe(); heartbeat(); listenLobbyData(); renderMyProfile(); show("home"); pollLobbyData();
+  if (typeof loadCloudProfile === "function") loadCloudProfile();
   toast("Welcome! Your ID is @" + me.username);
   var inviteCode = new URLSearchParams(location.search).get("room");
-  if (inviteCode && !roomCode) joinRoom(inviteCode);
+  if (inviteCode) { try { history.replaceState(null, "", location.pathname); } catch (e) {} if (!roomCode) joinRoom(inviteCode); }
 }
 $("setup-create").onclick = function () {
   var name = $("setup-name").value.trim();
@@ -2474,7 +2494,7 @@ $("menu-password").onclick = function () {
 ($("menu-notify")||{}).onclick = function () { $("notify-toggle").click(); setTimeout(function(){openDrawer(true);},400); };
 var pr = $("players-refresh"); if (pr) pr.onclick = function () { heartbeat(); pollLobbyData(); toast("Refreshing players…"); };
 $("menu-bots").onclick = function () { openDrawer(false); startBotGame(); };
-var ms = $("menu-shop"); if (ms) ms.onclick = function () { openDrawer(false); renderShop(); $("shop-overlay").style.display = "block"; };
+var ms = $("menu-shop"); if (ms) ms.onclick = function () { openDrawer(false); renderShop(); $("shop-overlay").classList.remove("hidden"); $("shop-overlay").style.display = "block"; };
 var sc = $("shop-close"); if (sc) sc.onclick = function () { $("shop-overlay").style.display = "none"; };
 $("menu-howto").onclick = function () {
   openDrawer(false);
@@ -2509,7 +2529,7 @@ $("menu-logout").onclick = function () {
 };
 $("leave-lobby").onclick = function () { leaveRoom(true); };
 $("refresh-lobby").onclick = function () { heartbeat(); pollLobbyData(); pollRoom(); toast("Refreshed"); };
-$("leave-game").onclick = function () { leaveRoom(true); };
+$("leave-game").onclick = function () { if (room && room.status === "playing" && !confirm("Leave this game? A bot will play your turns.")) return; leaveRoom(true); };
 $("result-home").onclick = function () { leaveRoom(true); };
 $("copy-code").onclick = function () {
   if (!roomCode) return;
@@ -2604,7 +2624,30 @@ var SHOP_ITEMS = [
 ];
 function shopKey() { return "thulla-shop-" + (me.username || "guest"); }
 function shopState() { try { return JSON.parse(localStorage.getItem(shopKey()) || "{}"); } catch (e) { return {}; } }
-function saveShop(st) { localStorage.setItem(shopKey(), JSON.stringify(st)); }
+function saveShop(st) {
+  localStorage.setItem(shopKey(), JSON.stringify(st));
+  if (me.id && me.username) db.collection("players").doc(me.id).set({ shop: st, equipped: st.equipped || "" }, { merge: true }).catch(function(){});
+}
+function loadCloudProfile() {
+  if (!me.id || !me.username) return;
+  db.collection("players").doc(me.id).get({ source: "server" }).then(function (doc) {
+    if (!doc.exists) return;
+    var p = doc.data();
+    if (p.stats) {
+      var local = botStats();
+      if ((p.stats.games || 0) > (local.games || 0) || !(local.games || local.points)) {
+        localStorage.setItem(statsKey(), JSON.stringify(p.stats));
+      }
+    }
+    if (p.shop) {
+      var shop = shopState(), changed = false;
+      Object.keys(p.shop).forEach(function (k) { if (!shop[k]) { shop[k] = p.shop[k]; changed = true; } });
+      if (p.shop.equipped && shop[p.shop.equipped]) { shop.equipped = p.shop.equipped; changed = true; }
+      if (changed) localStorage.setItem(shopKey(), JSON.stringify(shop));
+    }
+    renderStats(); renderMyProfile(); applyShopStyle();
+  }).catch(function () {});
+}
 function renderShop() {
   var el = $("shop-list"); if (!el) return;
   window._shopSig = JSON.stringify(shopState()) + ":" + (botStats().points || 0) + ":" + me.username;
@@ -2673,13 +2716,14 @@ if (OFFLINE) {
   if (!me.name) { me.name = "Player"; me.username = "offline"; }
   show("home"); renderMyProfile();
   toast("Offline mode — bot games available");
-} else if (me.username && me.name) { show("home"); heartbeat(); renderMyProfile(); }
+} else if (me.username && me.name) { show("home"); heartbeat(); renderMyProfile(); loadCloudProfile(); }
 else {
   $("setup-name").value = me.name || "";
   show("setup");
 }
 if (!OFFLINE) listenLobbyData();
 var urlCode = new URLSearchParams(location.search).get("room");
+if (urlCode) { try { history.replaceState(null, "", location.pathname); } catch (e) {} }
 if (urlCode && me.username) joinRoom(urlCode);
 else if (me.username) {
   var lastRoom = localStorage.getItem("thulla-last-room");
@@ -2764,7 +2808,10 @@ else if (me.username) {
     var rank = g.players.findIndex(function (p) { return p.id === me.id; });
     if (rank < 0 || Date.now() < thullaLockUntil || Date.now() - turnWatch.since < 45000 + rank * 5000) return;
     turnWatch = { key: "", since: 0 };
-    submitMove(tp.id, botChoose(g, tp.id));
+    if (g.type === "bluff") {
+      if (g.lastPlay && g.lastPlay.pid !== tp.id) submitBluff("pass", tp.id);
+      else if (tp.hand.length) submitBluff("play", tp.id, [tp.hand[0]], E.rankOf(tp.hand[0]));
+    } else submitMove(tp.id, botChoose(g, tp.id));
   }, 1000);
 
   /* 8. Settings during a game got overwritten by the next move */
@@ -2841,10 +2888,16 @@ else if (me.username) {
 <script>
 window.thullaBack = function () {
   var shop = document.getElementById("shop-overlay");
-  if (shop && !shop.classList.contains("hidden")) { shop.classList.add("hidden"); return true; }
+  if (shop && shop.style.display === "block") { shop.style.display = "none"; shop.classList.remove("hidden"); return true; }
   var drawer = document.getElementById("drawer");
   if (drawer && drawer.classList.contains("open")) { if (typeof openDrawer === "function") openDrawer(false); return true; }
-  if (typeof roomCode !== "undefined" && roomCode) { if (typeof leaveRoom === "function") leaveRoom(true); return true; }
+  if (typeof roomCode !== "undefined" && roomCode) {
+    if (typeof room !== "undefined" && room && room.status === "playing" && !window._backLeaveArmed) {
+      window._backLeaveArmed = true; setTimeout(function(){ window._backLeaveArmed = false; }, 3000);
+      if (typeof toast === "function") toast("Press back again to leave the game"); return true;
+    }
+    window._backLeaveArmed = false;
+    if (typeof leaveRoom === "function") leaveRoom(true); return true; }
   return false;
 };
 </script>
