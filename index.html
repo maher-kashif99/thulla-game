@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="11.2";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="11.3";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -211,7 +211,7 @@
   <button class="menu-item" id="menu-howto">📖 How to Play</button>
   <button class="menu-item" id="menu-get-apk">📥 Get APK File</button>
   <button class="menu-item" id="menu-logout">🚪 Log Out</button>
-  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v11.2</div>
+  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v11.3</div>
 </aside>
 <div class="wrap">
   <h1>♠ Thulla Game</h1>
@@ -442,7 +442,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=11.2"></script>
+<script src="game-engine.js?v=11.3"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -2910,9 +2910,78 @@ function handleSignalInner(sig) {
   }
 }
 var voiceStarting = false, voiceAttempt = 0;
+/* Single shared mic request: the iOS sound gate (askMic) and startVoice()
+   must never run two getUserMedia calls at once — on iPadOS the second
+   request can mute/end the first stream, so peers get a silent track.
+   Both paths go through getMic(), which caches the in-flight promise and
+   reuses a live stream. recoverMic() re-acquires a dead/muted mic and
+   swaps the track into existing peer connections. */
+var micPromise = null, micRecovering = false;
+function micStreamLive(stream) {
+  return !!(stream && stream.getAudioTracks && stream.getAudioTracks().some(function (t) { return t.readyState === "live"; }));
+}
+function getMic(force) {
+  if (!force) {
+    if (micStreamLive(localStream)) return Promise.resolve(localStream);
+    if (micStreamLive(window._iosMicStream)) return Promise.resolve(window._iosMicStream);
+    if (micPromise) return micPromise;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+    return Promise.reject(new Error("Microphone is not supported on this device"));
+  var p = navigator.mediaDevices.getUserMedia({ audio: {
+    echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+    .then(function (stream) {
+      window._iosMicStream = stream;
+      stream.getAudioTracks().forEach(function (t) {
+        t.onended = function () { recoverMic(); };
+        t.onmute = function () {
+          setTimeout(function () { if (t.muted && t.readyState === "live") recoverMic(); }, 1500);
+        };
+      });
+      return stream;
+    });
+  micPromise = p;
+  var clear = function () { if (micPromise === p) micPromise = null; };
+  p.then(clear, clear);
+  return p;
+}
+window.getMic = getMic;
+function recoverMic() {
+  if (micRecovering || !voiceOn || !roomCode || botMode || spectating) return;
+  var tracks = localStream ? localStream.getAudioTracks() : [];
+  if (tracks.some(function (t) { return t.readyState === "live" && !t.muted; })) return;
+  micRecovering = true;
+  var old = localStream;
+  if (window._iosMicStream === old) window._iosMicStream = null;
+  getMic(true).then(function (stream) {
+    micRecovering = false;
+    if (!voiceOn || !roomCode) return; // stream stays cached in _iosMicStream
+    localStream = stream; micOn = true;
+    var newTrack = stream.getAudioTracks()[0];
+    Object.keys(voicePeers).forEach(function (pid) {
+      var pc = voicePeers[pid].pc, swapped = false;
+      try {
+        pc.getSenders().forEach(function (sender) {
+          if (!swapped && sender.track && sender.track.kind === "audio") {
+            sender.replaceTrack(newTrack).catch(function () {}); swapped = true;
+          }
+        });
+        if (!swapped) { pc.addTrack(newTrack, stream); }
+      } catch (e) {}
+    });
+    if (old && old !== stream) old.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+    resumeSfxAfterVoice(); watchSpeaking(me.id, stream); heartbeat();
+    toast("🎤 Microphone recovered"); renderVoice();
+  }, function (e) {
+    micRecovering = false;
+    toast("🎤 Microphone could not restart" + (e && e.name ? " (" + e.name + ")" : "") + " — tap Enable Mic");
+    renderVoice();
+  });
+}
+window.recoverMic = recoverMic;
 function startVoice() {
   if (voiceStarting) return;
-  if (voiceOn && localStream) return;
+  if (voiceOn && localStream) { recoverMic(); return; }
   if (spectating) { toast("Spectators cannot join voice"); return; }
   if (botMode) { toast("Voice chat is not available in bot games"); return; }
   if (!roomCode) { toast("Join a room first to use voice"); return; }
@@ -2927,11 +2996,10 @@ function startVoice() {
     voiceStarting = false;
     toast("Microphone is not supported on this device"); return;
   }
-  (window._iosMicStream && window._iosMicStream.getAudioTracks().some(function(t){return t.readyState==="live";}) ? Promise.resolve(window._iosMicStream) : (window._iosMicStream = null, navigator.mediaDevices.getUserMedia({ audio: {
-    echoCancellation: true, noiseSuppression: true, autoGainControl: true } }))).then(function (stream) {
+  getMic().then(function (stream) {
     if (attempt !== voiceAttempt || roomCode !== voiceRoom || botMode || spectating) {
       if (attempt === voiceAttempt) voiceStarting = false;
-      stream.getTracks().forEach(function (t) { t.stop(); });
+      if (stream !== window._iosMicStream) stream.getTracks().forEach(function (t) { t.stop(); });
       return;
     }
     voiceStarting = false;
@@ -3758,10 +3826,9 @@ else if (me.username) {
     window._iosAudioUnlocked = true;
     gate.classList.add("hidden");
     var askMic = function () {
-      if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return;
-      navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+      if (typeof window.getMic !== "function") return;
+      window.getMic()
         .then(function (stream) {
-          window._iosMicStream = stream;
           if (typeof resumeSfxAfterVoice === "function") resumeSfxAfterVoice();
           toast("🎤 Microphone allowed");
           if (typeof startVoice === "function" && roomCode) startVoice();
