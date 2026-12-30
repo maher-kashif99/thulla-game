@@ -230,7 +230,9 @@
         state.claimPlayed = state.claimPlayed.filter(function (id) { return id !== pid; });
       }
       if (Array.isArray(state.passedBy)) state.passedBy = state.passedBy.filter(function (id) { return id !== pid; });
-      var claimBroken = (state.lastPlay && state.lastPlay.pid === pid) || state.claimLeader === pid;
+      var claimBroken = !!(state.lastPlay && state.lastPlay.pid === pid);
+      // Leader left but someone else's claim is live: keep it challengeable.
+      if (!claimBroken && state.claimLeader === pid) state.claimLeader = state.players[bluffNext(state, idx)].id;
       if (state.lastPlay && state.lastPlay.pid === pid) {
         // Leaver's face-down cards are gone from the pile too.
         state.lastPlay.cards.forEach(function (c) {
@@ -243,6 +245,12 @@
         state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
       }
       var activeB = bluffActive(state);
+      // A pending empty-hand player is safe before the game is ranked.
+      if (activeB.length <= 1) state.players.forEach(function (p) {
+        if (!p.out && !p.hand.length && state.finishOrder.indexOf(p.id) === -1) {
+          p.out = true; p.finish = state.finishOrder.length + 1; state.finishOrder.push(p.id);
+        }
+      });
       if (activeB.length <= 1) {
         activeB.forEach(function (p) {
           if (state.finishOrder.indexOf(p.id) === -1) {
@@ -284,6 +292,8 @@
     }
 
     // Thulla
+    // Leaver must not be waited for in the current trick.
+    if (Array.isArray(state.trickPlayers)) state.trickPlayers = state.trickPlayers.filter(function (id) { return id !== pid; });
     var removedTrickAce = state.trick.some(function (t) { return t.pid === pid && t.card === "S-A"; });
     state.trick = state.trick.filter(function (t) { return t.pid !== pid; });
     state.lastTrick = (state.lastTrick || []).filter(function (t) { return t.pid !== pid; });
@@ -432,9 +442,6 @@
     state.version += 1;
     // Honest empty-hand bluffer is safe; game continues until one remains.
     if (honest && bluffer.hand.length === 0 && bluffMarkSafe(state, bluffer)) return state;
-    if (honest && bluffer.hand.length === 0) {
-      state.event += " " + bluffer.name + " is safe (#" + bluffer.finish + ") ✅";
-    }
     // Turn after show: honest -> thrower plays again; bluff caught -> challenger plays.
     var nextPlayer = honest ? bluffer : challenger;
     state.turn = state.players.findIndex(function (p) { return p.id === nextPlayer.id; });
