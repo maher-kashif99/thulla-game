@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="12.2";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="12.3";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -85,9 +85,14 @@
   .trick-label { font-size:12px; opacity:.8; margin-bottom:6px; }
   @keyframes pop { 0% { transform:scale(.85) translateY(10px); opacity:.85; }
     100% { transform:scale(1) translateY(0); opacity:1; } }
-  .pcard { width:52px; height:74px; background:#fff; border-radius:8px; color:#111;
-    display:flex; flex-direction:column; align-items:center; justify-content:center;
-    font-weight:800; font-size:17px; box-shadow:0 3px 8px rgba(0,0,0,.4); margin:0 auto 3px; }
+  .pcard { width:56px; height:80px; background:#fff; border-radius:10px; color:#111; position:relative; overflow:hidden;
+    font-weight:800; font-size:17px; box-shadow:0 3px 8px rgba(0,0,0,.45); margin:0 auto 3px; border:1px solid #d1d5db; }
+  .pcard .corner{position:absolute;left:4px;top:3px;line-height:.95;text-align:center;font-size:15px;font-weight:900}
+  .pcard .corner small{display:block;font-size:13px}
+  .pcard .corner.br{left:auto;top:auto;right:4px;bottom:3px;transform:rotate(180deg)}
+  .pcard .center{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:34px;line-height:1}
+  .pcard .pips{position:absolute;inset:14px 12px;display:grid;grid-template-columns:1fr 1fr;align-content:space-between;justify-items:center;font-size:13px;line-height:1}
+  .trick .pcard .center{font-size:36px}
   .pcard.red { color:#c62828; }
   .pcard.thulla { outline:3px solid #ff5252; }
   .hand-label { font-size:14px; margin:6px 2px; display:flex; justify-content:space-between; }
@@ -116,8 +121,9 @@
     border-radius:14px; font-size:15px; font-weight:700; box-shadow:none; }
   .drawer .menu-item:active { background:rgba(255,213,77,.2); }
   .hand .pcard { flex:none; }
-  .pcard.back { background:repeating-linear-gradient(45deg,#7f1d1d 0 8px,#991b1b 8px 16px); color:#ffd54d;
-    border:3px solid #fff; display:flex; align-items:center; justify-content:center; font-size:26px; }
+  .pcard.back { background:#0a1633; color:#d4af37; border:3px solid #d4af37; outline:2px solid #0a1633; outline-offset:-7px;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; font-family:Georgia,serif; }
+  .pcard.back .crown{font-size:24px;line-height:1} .pcard.back .bname{font-size:11px;letter-spacing:2px;border-bottom:1px solid #d4af37;padding-bottom:2px}
   .trick .pcard { width:56px; height:80px; opacity:1; margin-left:auto; margin-right:auto; }
   .hand .pcard.selected { transform:translateY(-18px) scale(1.1);
     background:linear-gradient(180deg,#fff59d,#ffe082);
@@ -220,7 +226,7 @@
   <button class="menu-item" id="menu-howto">📖 How to Play</button>
   <button class="menu-item" id="menu-get-apk">📥 Get APK File</button>
   <button class="menu-item" id="menu-logout">🚪 Log Out</button>
-  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v12.2</div>
+  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v12.3</div>
 </aside>
 <div class="wrap">
   <h1>♠ Thulla Game</h1>
@@ -451,7 +457,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=12.2"></script>
+<script src="game-engine.js?v=12.3"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -484,7 +490,7 @@ if (OFFLINE) {
 }
 
 var E = window.ThullaEngine;
-/* Bluff + removePlayer live only in game-engine.js (v12.2 dedupe; cache-busted above). */
+/* Bluff + removePlayer live only in game-engine.js (v12.3 dedupe; cache-busted above). */
 var SUIT_GLYPH = { S: "♠", H: "♥", D: "♦", C: "♣" };
 var SUIT_NAME = { S: "Hukam", H: "Paan", D: "Eent", C: "Chirya" };
 
@@ -619,9 +625,11 @@ function show(screen) {
   });
 }
 function cardHtml(card, extraClass) {
-  var red = (E.suitOf(card) === "H" || E.suitOf(card) === "D") ? " red" : "";
-  return '<div class="pcard' + red + " " + (extraClass || "") + '"><div>' +
-    esc(E.rankOf(card)) + "</div><div>" + (SUIT_GLYPH[E.suitOf(card)] || "?") + "</div></div>";
+  var suit=E.suitOf(card), rank=E.rankOf(card), glyph=SUIT_GLYPH[suit]||"?";
+  var red=(suit==="H"||suit==="D")?" red":"";
+  var center = rank==="10" ? '<div class="pips">'+Array(10).fill('<span>'+glyph+'</span>').join("")+'</div>'
+    : '<div class="center">'+glyph+'</div>';
+  return '<div class="pcard'+red+" "+(extraClass||"")+'"><div class="corner">'+esc(rank)+'<small>'+glyph+'</small></div>'+center+'<div class="corner br">'+esc(rank)+'<small>'+glyph+'</small></div></div>';
 }
 
 /* ---------- server clock ---------- */
@@ -2244,7 +2252,7 @@ function renderBluff(game) {
   var trickEl = $("trick"); trickEl.className = "trick";
   var lp = game.lastPlay, rev = game.revealed;
   var lpName = lp ? ((game.players.find(function (p) { return p.id === lp.pid; }) || {}).name || "") : "";
-  var backs = lp ? Array(Math.min(Number(lp.count) || 0, 4)).fill('<div class="pcard back">🂠</div>').join("") : "";
+  var backs = lp ? Array(Math.min(Number(lp.count) || 0, 4)).fill('<div class="pcard back"><div class="crown">♛</div><div class="bname">THULLA</div></div>').join("") : "";
   var shown = rev ? rev.cards.map(function (c) { return cardHtml(c, rev.honest ? "legal" : "thulla"); }).join("") : "";
   trickEl.innerHTML = '<div class="empty">🃏 Bluff pile: <b>' + esc((game.pile || []).length) + ((game.pile || []).length === 1 ? " card</b>" : " cards</b>") +
     (game.claimRank ? "<br>Claimed rank: <b>" + esc(game.claimRank) + "</b>" : "<br>No claim yet") +
