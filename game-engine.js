@@ -247,28 +247,40 @@
         state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
       }
       var activeB = bluffActive(state);
-      // A pending empty-hand player is safe before the game is ranked.
-      if (activeB.length <= 1) state.players.forEach(function (p) {
-        if (!p.out && !p.hand.length && state.finishOrder.indexOf(p.id) === -1) {
-          p.out = true; p.finish = state.finishOrder.length + 1; state.finishOrder.push(p.id);
+      // A pendingWin empty hand still counts as remaining: a third player
+      // leaving must not force-finish the game and deny the last active
+      // player their challenge/confirm turn against the pending claim.
+      var pendingP = state.pendingWin ? state.players.find(function (p) {
+        return p.id === state.pendingWin && !p.out && !p.hand.length;
+      }) : null;
+      var remainingB = activeB.length + (pendingP ? 1 : 0);
+      if (remainingB <= 1) {
+        // Pending player is safe before ranking; the last remaining active
+        // player (if any) is Bhabhi/last, then leavers in reverse order
+        // (later leaver ranks above earlier leaver).
+        if (pendingP && state.finishOrder.indexOf(pendingP.id) === -1) {
+          pendingP.out = true; pendingP.finish = state.finishOrder.length + 1;
+          state.finishOrder.push(pendingP.id);
         }
-      });
-      if (activeB.length <= 1) {
         activeB.forEach(function (p) {
           if (state.finishOrder.indexOf(p.id) === -1) {
             p.finish = state.finishOrder.length + 1; state.finishOrder.push(p.id);
           }
         });
-        state.leftOrder.forEach(function (id) {
+        state.leftOrder.slice().reverse().forEach(function (id) {
           if (state.finishOrder.indexOf(id) === -1) state.finishOrder.push(id);
         });
         state.status = "finished";
         state.winner = state.finishOrder[0] || null;
-        state.bhabhi = state.finishOrder[state.finishOrder.length - 1] || null;
+        state.bhabhi = activeB.length ? activeB[0].id
+          : (state.leftOrder.length ? state.leftOrder[state.leftOrder.length - 1] : null);
         state.pendingWin = null;
         var w = state.players.find(function (p) { return p.id === state.winner; });
-        state.event = player.name + " left the game. " + (w ? w.name + " wins Bluff! 🏆" : "Game over");
+        var bh = state.players.find(function (p) { return p.id === state.bhabhi; });
+        state.event = player.name + " left the game. " + (w ? w.name + " wins Bluff! 🏆" : "Game over") +
+          (bh && bh.id !== state.winner ? " " + bh.name + " is last." : "");
         if (activeB.length) state.turn = state.players.findIndex(function (p) { return p.id === activeB[0].id; });
+        else if (pendingP) state.turn = state.players.findIndex(function (p) { return p.id === pendingP.id; });
         return state;
       }
       if (wasTurn || !state.players[state.turn] || state.players[state.turn].out ||
@@ -305,15 +317,20 @@
     state.lastTrick = (state.lastTrick || []).filter(function (t) { return t.pid !== pid; });
     var active = activePlayers(state);
     if (active.length <= 1) {
+      // Last remaining player is Bhabhi; leavers rank after, reverse order.
       if (active.length === 1 && state.finishOrder.indexOf(active[0].id) === -1) {
         active[0].finish = state.finishOrder.length + 1;
         state.finishOrder.push(active[0].id);
         state.turn = state.players.findIndex(function (p) { return p.id === active[0].id; });
       }
+      state.leftOrder.slice().reverse().forEach(function (id) {
+        if (state.finishOrder.indexOf(id) === -1) state.finishOrder.push(id);
+      });
       state.status = "finished";
-      state.bhabhi = pid;
+      state.bhabhi = active.length === 1 ? active[0].id
+        : (state.leftOrder.length ? state.leftOrder[state.leftOrder.length - 1] : pid);
       state.event = player.name + " left the game" +
-        (active.length === 1 ? " — " + active[0].name + " wins! 🏆" : " — game over");
+        (active.length === 1 ? " — " + active[0].name + " is the Bhabhi!" : " — game over");
       return state;
     }
     // Ace of Spades left with the leaver: first-trick rule no longer applies.
@@ -379,7 +396,7 @@
       if (loser && state.finishOrder.indexOf(loser.id) === -1) {
         loser.finish = state.finishOrder.length + 1; state.finishOrder.push(loser.id);
       }
-      (state.leftOrder || []).forEach(function (id) {
+      (state.leftOrder || []).slice().reverse().forEach(function (id) {
         if (state.finishOrder.indexOf(id) === -1) state.finishOrder.push(id);
       });
       state.status = "finished"; state.winner = state.finishOrder[0] || null;
@@ -481,10 +498,24 @@
     if (state.status !== "playing" || idx !== state.turn) throw new Error("Not your turn");
     if (!state.lastPlay) throw new Error("You must play first");
     if (state.pendingWin && state.pendingWin !== pid) {
+      // Capture leader-cycle before confirmation clears claim state: if
+      // everyone played this claim and the turn is back to the leader, the
+      // leader's pass discards the pile and the LEADER leads a new claim
+      // (same as the no-pending leader pass below), not the next player.
+      var cycActive = bluffActive(state);
+      var leaderCycle = state.claimLeader === pid && state.lastPlay && state.lastPlay.pid !== pid &&
+        Array.isArray(state.claimPlayed) && cycActive.length > 1 &&
+        cycActive.every(function (p) { return state.claimPlayed.indexOf(p.id) !== -1; });
       var passConfirmed = bluffConfirmPending(state, idx);
       if (passConfirmed) {
         state.version += 1;
         if (passConfirmed === "finished") return state;
+        if (leaderCycle) {
+          state.turn = idx;
+          state.event += ". " + state.players[idx].name + " passed — " +
+            state.players[idx].name + " leads a new claim";
+          return state;
+        }
         // The pass itself still counts: turn moves on, next player leads.
         state.turn = bluffNext(state, idx);
         state.event += ". " + state.players[idx].name + " passed — " +
