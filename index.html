@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="12.0";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="12.1";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -215,7 +215,7 @@
   <button class="menu-item" id="menu-howto">📖 How to Play</button>
   <button class="menu-item" id="menu-get-apk">📥 Get APK File</button>
   <button class="menu-item" id="menu-logout">🚪 Log Out</button>
-  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v12.0</div>
+  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v12.1</div>
 </aside>
 <div class="wrap">
   <h1>♠ Thulla Game</h1>
@@ -446,7 +446,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=12.0"></script>
+<script src="game-engine.js?v=12.1"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -479,418 +479,32 @@ if (OFFLINE) {
 }
 
 var E = window.ThullaEngine;
-/* Bluff inline (always): face-down/revealed cards + elimination rank.
-   Mirrors game-engine.js; also covers cached old engine files. */
-if (E) {
-  (function () {
-    function shuffled(rng) {
-      var deck = [];
-      E.SUITS.forEach(function (su) { E.RANKS.forEach(function (r) { deck.push(su + "-" + r); }); });
-      rng = rng || Math.random;
-      for (var i = deck.length - 1; i > 0; i--) { var j = Math.floor(rng() * (i + 1)); var t = deck[i]; deck[i] = deck[j]; deck[j] = t; }
-      return deck;
-    }
-  /* ---------- Bluff (elimination: play until one player remains) ---------- */
-  E.startBluff = function (players, decks, rng) {
-    if (typeof decks === "function") { rng = decks; decks = 1; }
-    decks = decks === 2 ? 2 : 1;
-    if (!players || players.length < 2 || players.length > 8) throw new Error("Bluff needs at least 2 players (max 8)");
-    var deck = shuffled(rng);
-    if (decks === 2) deck = deck.concat(shuffled(rng));
-    var ps = players.map(function (p) { return { id: p.id, name: p.name, hand: [], out: false, finish: 0 }; });
-    deck.forEach(function (card, i) { ps[i % ps.length].hand.push(card); });
-    ps.forEach(function (p) { p.hand = E.sortHand(p.hand); });
-    return { type: "bluff", decks: decks, status: "playing", players: ps, pile: [], lastPlay: null,
-      claimRank: null, claimLeader: null, claimPlayed: [], passes: 0, passedBy: [], pendingWin: null, winner: null, bhabhi: null, revealed: null,
-      finishOrder: [], trick: [], lastTrick: [], turn: 0, version: Date.now(),
-      event: ps[0].name + " starts Bluff — claim a rank and play 1-4 cards face down" };
-  };
-  function bluffActive(state) { return state.players.filter(function (p) { return !p.out && p.hand.length; }); }
-  function bluffNext(state, from) {
-    for (var step = 1; step <= state.players.length; step++) {
-      var idx = (from + step) % state.players.length;
-      if (!state.players[idx].out && state.players[idx].hand.length) return idx;
-    }
-    return from;
-  }
-  // Mark a confirmed empty-hand player safe; finish when one remains.
-  function bluffMarkSafe(state, player) {
-    if (!player || player.out || player.hand.length) return false;
-    player.out = true; player.finish = state.finishOrder.length + 1;
-    state.finishOrder.push(player.id);
-    if (state.pendingWin === player.id) state.pendingWin = null;
-    var active = bluffActive(state);
-    if (active.length <= 1) {
-      var loser = active[0];
-      if (loser && state.finishOrder.indexOf(loser.id) === -1) {
-        loser.finish = state.finishOrder.length + 1; state.finishOrder.push(loser.id);
-      }
-      (state.leftOrder || []).forEach(function (id) {
-        if (state.finishOrder.indexOf(id) === -1) state.finishOrder.push(id);
-      });
-      state.status = "finished"; state.winner = state.finishOrder[0] || null;
-      state.bhabhi = loser ? loser.id : null; state.pendingWin = null;
-      var w = state.players.find(function (p) { return p.id === state.winner; });
-      state.event = (w ? w.name : "") + " wins Bluff! 🏆 " + (loser ? loser.name + " is last." : "");
-      return true;
-    }
-    state.event = player.name + " is safe (#" + player.finish + ") ✅ " + active.length + " players remain";
-    return false;
-  }
-  // Next player playing/passing accepts the pending empty hand as safe.
-  // Returns false (nothing pending), "confirmed", or "finished". The
-  // caller's own play/pass is then applied on the cleared pile, so their
-  // action is never silently consumed by the confirmation.
-  function bluffConfirmPending(state, actorIdx) {
-    if (!state.pendingWin || state.players[actorIdx].id === state.pendingWin) return false;
-    var w = state.players.find(function (p) { return p.id === state.pendingWin; });
-    state.pendingWin = null;
-    if (!w || w.hand.length !== 0) return false;
-    var finished = bluffMarkSafe(state, w);
-    state.pile = []; state.lastPlay = null; state.claimRank = null; state.passes = 0; state.passedBy = []; state.claimLeader = null; state.claimPlayed = [];
-    if (finished) {
-      state.event = w.name + " is safe — " + state.event;
-      return "finished";
-    }
-    state.turn = actorIdx;
-    state.event += " — pile discarded";
-    return "confirmed";
-  };
-  E.bluffPlay = function (state, pid, cards, claimRank) {
-    var idx = state.players.findIndex(function (p) { return p.id === pid; });
-    if (state.status !== "playing" || idx !== state.turn) throw new Error("Not your turn");
-    if (!cards || cards.length < 1 || cards.length > 4) throw new Error("Play 1-4 cards");
-    var pendingByOther = !!(state.pendingWin && state.pendingWin !== pid);
-    if (state.claimRank && !pendingByOther && claimRank !== state.claimRank) throw new Error("Claim must be " + state.claimRank);
-    if (E.RANKS.indexOf(claimRank) === -1) throw new Error("Choose a claim rank");
-    var player = state.players[idx];
-    var handCopy = player.hand.slice();
-    cards.forEach(function (c) {
-      var ci = handCopy.indexOf(c);
-      if (ci === -1) throw new Error("Card not in hand");
-      handCopy.splice(ci, 1);
-    });
-    var confirmNote = "";
-    if (pendingByOther) {
-      var confirmed = bluffConfirmPending(state, idx);
-      if (confirmed === "finished") { state.version += 1; return state; }
-      if (confirmed) confirmNote = state.event + ". ";
-    }
-    player.hand = handCopy;
-    state.pile = state.pile.concat(cards);
-    state.lastPlay = { pid: pid, cards: cards.slice(), claimRank: claimRank, count: cards.length };
-    if (!state.claimRank) { state.claimLeader = pid; state.claimPlayed = [pid]; }
-    else {
-      if (!Array.isArray(state.claimPlayed)) state.claimPlayed = [];
-      if (state.claimPlayed.indexOf(pid) === -1) state.claimPlayed.push(pid);
-    }
-    state.claimRank = claimRank; state.passes = 0; state.passedBy = []; state.revealed = null;
-    state.pendingWin = player.hand.length === 0 ? pid : null;
-    state.version += 1;
-    state.event = confirmNote + player.name + " played " + cards.length + (cards.length === 1 ? " card" : " cards") + " face down claiming " + claimRank;
-    state.turn = bluffNext(state, idx);
-    return state;
-  };
-  E.bluffChallenge = function (state, pid) {
-    var idx = state.players.findIndex(function (p) { return p.id === pid; });
-    if (state.status !== "playing" || idx !== state.turn) throw new Error("Not your turn");
-    if (!state.lastPlay) throw new Error("Nothing to challenge");
-    var lp = state.lastPlay;
-    var bluffer = state.players.find(function (p) { return p.id === lp.pid; });
-    var challenger = state.players[idx];
-    var honest = lp.cards.every(function (c) { return E.rankOf(c) === lp.claimRank; });
-    var picker = honest ? challenger : bluffer;
-    var pileCount = state.pile.length;
-    picker.hand = E.sortHand(picker.hand.concat(state.pile));
-    state.revealed = { pid: lp.pid, name: bluffer.name, cards: lp.cards.slice(),
-      claimRank: lp.claimRank, honest: honest, pickerName: picker.name, pileCount: pileCount };
-    state.event = (honest ? "Honest! ✅ " : "Bluff caught! 🚨 ") + bluffer.name + " claimed " + lp.claimRank +
-      " — shown: " + lp.cards.join(", ") + ". " + picker.name + " picks up " + pileCount + (pileCount === 1 ? " card" : " cards");
-    state.pile = []; state.lastPlay = null; state.claimRank = null; state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = []; state.pendingWin = null;
-    state.version += 1;
-    // Honest empty-hand bluffer is safe; game continues until one remains.
-    // Keep the honest/shown-cards info in the event instead of overwriting it.
-    if (honest && bluffer.hand.length === 0 && !bluffer.out) {
-      var honestEvent = state.event;
-      var bluffFinished = bluffMarkSafe(state, bluffer);
-      state.event = honestEvent + " — " + state.event;
-      if (bluffFinished) return state;
-    }
-    // Turn after show: honest -> thrower plays again; bluff caught -> challenger plays.
-    var nextPlayer = honest ? bluffer : challenger;
-    state.turn = state.players.findIndex(function (p) { return p.id === nextPlayer.id; });
-    if (state.players[state.turn].out || !state.players[state.turn].hand.length) state.turn = bluffNext(state, state.turn);
-    return state;
-  };
-  E.bluffPass = function (state, pid) {
-    var idx = state.players.findIndex(function (p) { return p.id === pid; });
-    if (state.status !== "playing" || idx !== state.turn) throw new Error("Not your turn");
-    if (!state.lastPlay) throw new Error("You must play first");
-    if (state.pendingWin && state.pendingWin !== pid) {
-      var passConfirmed = bluffConfirmPending(state, idx);
-      if (passConfirmed) {
-        state.version += 1;
-        if (passConfirmed === "finished") return state;
-        // The pass itself still counts: turn moves on, next player leads.
-        state.turn = bluffNext(state, idx);
-        state.event += ". " + state.players[idx].name + " passed — " +
-          state.players[state.turn].name + " leads";
-        return state;
-      }
-    }
-    // Full cycle: everyone played this claim and turn is back to the leader.
-    // Leader passing (no Show) discards the pile and the leader leads a new
-    // claim/rank himself; turn does NOT move to the last player.
-    var activeNow = bluffActive(state);
-    var playedAll = Array.isArray(state.claimPlayed) && activeNow.length > 1 &&
-      activeNow.every(function (p) { return state.claimPlayed.indexOf(p.id) !== -1; });
-    if (state.claimLeader === pid && playedAll && state.lastPlay.pid !== pid) {
-      state.pile = []; state.lastPlay = null; state.claimRank = null;
-      state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
-      state.version += 1;
-      state.event = state.players[idx].name + " passed — pile discarded. " + state.players[idx].name + " leads a new claim";
-      state.turn = idx;
-      return state;
-    }
-    if (!Array.isArray(state.passedBy)) state.passedBy = [];
-    if (state.passedBy.indexOf(pid) === -1) state.passedBy.push(pid);
-    state.passes = state.passedBy.length; state.version += 1;
-    var others = bluffActive(state).filter(function (p) { return p.id !== state.lastPlay.pid; });
-    var everyonePassed = others.length > 0 && others.every(function (p) { return state.passedBy.indexOf(p.id) !== -1; });
-    if (everyonePassed) {
-      var leaderId = state.lastPlay.pid;
-      var leaderP = state.players.find(function (p) { return p.id === leaderId; });
-      state.pile = []; state.lastPlay = null; state.claimRank = null; state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
-      if (leaderP && leaderP.hand.length === 0) {
-        state.pendingWin = null;
-        var passFinished = bluffMarkSafe(state, leaderP);
-        state.event = "Everyone passed — pile discarded. " + state.event;
-        if (passFinished) return state;
-        state.turn = bluffNext(state, state.players.findIndex(function (p) { return p.id === leaderId; }));
-        state.event += " " + state.players[state.turn].name + " leads";
-        return state;
-      }
-      state.event = "Everyone passed — pile discarded. " + leaderP.name + " leads";
-      state.turn = state.players.findIndex(function (p) { return p.id === leaderId; });
-    } else {
-      state.event = state.players[idx].name + " passed";
-      state.turn = bluffNext(state, idx);
-    }
-    return state;
-  }
-
-
-  // Thulla helpers for removePlayer fallback (mirror engine internals)
-  function activeT(state) { return state.players.filter(function (p) { return !p.out; }); }
-  function nextActiveT(state, fromIdx, playedIds) {
-    for (var step = 1; step <= state.players.length; step++) {
-      var i2 = (fromIdx + step) % state.players.length;
-      if (!state.players[i2].out && playedIds.indexOf(state.players[i2].id) === -1) return i2;
-    }
-    return -1;
-  }
-  function resolveT(state, kind) {
-    var led = E.suitOf(state.trick[0].card);
-    var ledPlays = state.trick.filter(function (t) { return E.suitOf(t.card) === led; });
-    var highest = ledPlays.reduce(function (best, t) { return E.valueOf(t.card) > E.valueOf(best.card) ? t : best; }, ledPlays[0]);
-    var highestIdx = state.players.findIndex(function (p) { return p.id === highest.pid; });
-    var trickCards = state.trick.map(function (t) { return t.card; });
-    var leaderIdx = kind === "first" ? state.leader : highestIdx;
-    if (!state.players[leaderIdx] || state.players[leaderIdx].out) leaderIdx = highestIdx;
-    var leader = state.players[leaderIdx];
-    function markOutT(pl) {
-      if (pl && !pl.out && pl.hand.length === 0) {
-        pl.out = true; pl.finish = state.finishOrder.length + 1; state.finishOrder.push(pl.id);
-      }
-    }
-    if (kind === "thulla") {
-      leader.hand = E.sortHand(leader.hand.concat(trickCards));
-      state.event = "Thulla! " + leader.name + " picks up " + trickCards.length + (trickCards.length === 1 ? " card" : " cards");
-      state.trick.forEach(function (t) { if (t.pid !== leader.id) markOutT(state.players.find(function (p) { return p.id === t.pid; })); });
-    } else {
-      state.event = kind === "first" ? "First trick discarded. " + leader.name + " leads"
-        : leader.name + " played the highest card and leads";
-      var drew = null;
-      if (!leader.out && leader.hand.length === 0 && activeT(state).length > 1) {
-        var pool = state.waste.length ? state.waste : trickCards;
-        drew = pool.splice(Math.floor(Math.random() * pool.length), 1)[0];
-        leader.hand = [drew];
-        state.event = leader.name + " cannot leave yet — draws a card and leads";
-      }
-      state.waste = state.waste.concat(trickCards.filter(function (c) { return c !== drew; }));
-      state.trick.forEach(function (t) { if (t.pid !== leader.id) markOutT(state.players.find(function (p) { return p.id === t.pid; })); });
-    }
-    state.lastTrick = state.trick.slice(); state.trick = []; state.trickPlayers = []; state.trickNo += 1;
-    var act = activeT(state);
-    if (act.length === 1) {
-      state.status = "finished"; state.bhabhi = act[0].id;
-      var end = act[0].name + " is the Bhabhi!";
-      state.event = state.event.indexOf("Thulla!") === 0 ? state.event + " — " + end : end;
-      return;
-    }
-    if (leader.out) leaderIdx = nextActiveT(state, leaderIdx, []);
-    state.leader = leaderIdx; state.turn = leaderIdx;
-  }
-  // Player leaves mid-game (host or not): removed, cards discarded, NO bot
-  // ever plays for them. Remaining players continue; turn skips to the next
-  // present player. If only one remains, the game ends with full rank
-  // (leaver last). Safe (already out) players keep their finish.
-  E.removePlayer = function (state, pid) {
-    if (!state || state.status !== "playing" || !state.players) return state;
-    var idx = state.players.findIndex(function (p) { return p.id === pid; });
-    if (idx === -1) return state;
-    var player = state.players[idx];
-    if (player.left) return state;
-    var wasTurn = state.turn === idx;
-    player.left = true;
-    if (!Array.isArray(state.leftOrder)) state.leftOrder = [];
-    if (state.leftOrder.indexOf(pid) === -1) state.leftOrder.push(pid);
-    state.version += 1;
-    if (player.out) { // already safe: finish stands, just leaves the room
-      player.hand = [];
-      state.event = player.name + " left the game";
-      return state;
-    }
-    var hadAce = player.hand.indexOf("S-A") !== -1;
-    player.out = true;
-    player.hand = [];
-
-    if (state.type === "bluff") {
-      if (state.pendingWin === pid) state.pendingWin = null;
-      if (Array.isArray(state.claimPlayed)) {
-        state.claimPlayed = state.claimPlayed.filter(function (id) { return id !== pid; });
-      }
-      if (Array.isArray(state.passedBy)) state.passedBy = state.passedBy.filter(function (id) { return id !== pid; });
-      var claimBroken = !!(state.lastPlay && state.lastPlay.pid === pid);
-      // Leader left but someone else's claim is live: keep it challengeable.
-      if (!claimBroken && state.claimLeader === pid) state.claimLeader = state.players[bluffNext(state, idx)].id;
-      if (state.lastPlay && state.lastPlay.pid === pid) {
-        // Leaver's face-down cards are gone from the pile too.
-        state.lastPlay.cards.forEach(function (c) {
-          var ci = state.pile.indexOf(c);
-          if (ci !== -1) state.pile.splice(ci, 1);
-        });
-      }
-      if (claimBroken) {
-        state.pile = []; state.lastPlay = null; state.claimRank = null;
-        state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
-      }
-      var activeB = bluffActive(state);
-      // A pending empty-hand player is safe before the game is ranked.
-      if (activeB.length <= 1) state.players.forEach(function (p) {
-        if (!p.out && !p.hand.length && state.finishOrder.indexOf(p.id) === -1) {
-          p.out = true; p.finish = state.finishOrder.length + 1; state.finishOrder.push(p.id);
-        }
-      });
-      if (activeB.length <= 1) {
-        activeB.forEach(function (p) {
-          if (state.finishOrder.indexOf(p.id) === -1) {
-            p.finish = state.finishOrder.length + 1; state.finishOrder.push(p.id);
-          }
-        });
-        state.leftOrder.forEach(function (id) {
-          if (state.finishOrder.indexOf(id) === -1) state.finishOrder.push(id);
-        });
-        state.status = "finished";
-        state.winner = state.finishOrder[0] || null;
-        state.bhabhi = state.finishOrder[state.finishOrder.length - 1] || null;
-        state.pendingWin = null;
-        var w = state.players.find(function (p) { return p.id === state.winner; });
-        state.event = player.name + " left the game. " + (w ? w.name + " wins Bluff! 🏆" : "Game over");
-        if (activeB.length) state.turn = state.players.findIndex(function (p) { return p.id === activeB[0].id; });
-        return state;
-      }
-      if (wasTurn || !state.players[state.turn] || state.players[state.turn].out ||
-          !state.players[state.turn].hand.length) {
-        state.turn = bluffNext(state, idx);
-      }
-      // Turn came back to the thrower because everyone else left/passed:
-      // pile is discarded and the thrower leads a new claim.
-      if (state.lastPlay && state.players[state.turn].id === state.lastPlay.pid) {
-        var thrower = state.players[state.turn];
-        state.pile = []; state.lastPlay = null; state.claimRank = null;
-        state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
-        if (thrower.hand.length === 0) {
-          var throwerFinished = bluffMarkSafe(state, thrower);
-          state.event = player.name + " left the game — pile discarded. " + state.event;
-          if (throwerFinished) return state;
-          state.turn = bluffNext(state, state.turn);
-          state.event += " " + state.players[state.turn].name + " leads";
-          return state;
-        }
-        state.event = player.name + " left the game — pile discarded. " +
-          state.players[state.turn].name + " leads";
-        return state;
-      }
-      state.event = player.name + " left the game — " + state.players[state.turn].name + "'s turn";
-      return state;
-    }
-
-    // Thulla
-    // Leaver must not be waited for in the current trick.
-    if (Array.isArray(state.trickPlayers)) state.trickPlayers = state.trickPlayers.filter(function (id) { return id !== pid; });
-    var removedTrickAce = state.trick.some(function (t) { return t.pid === pid && t.card === "S-A"; });
-    state.trick = state.trick.filter(function (t) { return t.pid !== pid; });
-    state.lastTrick = (state.lastTrick || []).filter(function (t) { return t.pid !== pid; });
-    var active = activeT(state);
-    if (active.length <= 1) {
-      if (active.length === 1 && state.finishOrder.indexOf(active[0].id) === -1) {
-        active[0].finish = state.finishOrder.length + 1;
-        state.finishOrder.push(active[0].id);
-        state.turn = state.players.findIndex(function (p) { return p.id === active[0].id; });
-      }
-      state.status = "finished";
-      state.bhabhi = pid;
-      state.event = player.name + " left the game" +
-        (active.length === 1 ? " — " + active[0].name + " wins! 🏆" : " — game over");
-      return state;
-    }
-    // Ace of Spades left with the leaver: first-trick rule no longer applies.
-    if (state.trickNo === 1 && (hadAce || removedTrickAce)) {
-      // Cards already thrown in the opening trick go to waste; next player leads fresh.
-      state.waste = (state.waste || []).concat(state.trick.map(function (t) { return t.card; }));
-      state.trick = []; state.lastTrick = [];
-      state.trickNo = 2;
-    }
-    var playedIds = state.trick.map(function (t) { return t.pid; });
-    var trickComplete = state.trick.length > 0 && active.every(function (p) {
-      return playedIds.indexOf(p.id) !== -1;
-    });
-    if (trickComplete) {
-      var led = E.suitOf(state.trick[0].card);
-      var kind = state.trickNo === 1 ? "first"
-        : (state.trick.some(function (t) { return E.suitOf(t.card) !== led; }) ? "thulla" : "clean");
-      resolveT(state, kind);
-      if (state.status === "playing") state.event += " (" + player.name + " left)";
-      return state;
-    }
-    var turnP = state.players[state.turn];
-    if (wasTurn || !turnP || turnP.out || playedIds.indexOf(turnP.id) !== -1) {
-      state.turn = nextActiveT(state, idx, playedIds);
-    }
-    if (state.trick.length === 0) state.leader = state.turn;
-    state.event = player.name + " left the game — " + state.players[state.turn].name + "'s turn";
-    return state;
-  };
-  })();
-}
+/* Bluff + removePlayer live only in game-engine.js (v12.1 dedupe; cache-busted above). */
 var SUIT_GLYPH = { S: "♠", H: "♥", D: "♦", C: "♣" };
 var SUIT_NAME = { S: "Hukam", H: "Paan", D: "Eent", C: "Chirya" };
 
+/* APK offline bridge: https origin and file:// asset have separate
+   localStorage, so identity/stats also live in Android SharedPreferences
+   (window.ThullaNative) which both origins can read. Web: localStorage only. */
+function nativeGet(k){try{return window.ThullaNative?window.ThullaNative.get(k):null;}catch(e){return null;}}
+function profileGet(k){var v=null;try{v=localStorage.getItem(k);}catch(e){}var n=nativeGet(k);return v||n||null;}
+function profileSet(k,v){try{localStorage.setItem(k,v);}catch(e){}try{if(window.ThullaNative)window.ThullaNative.set(k,String(v));}catch(e){}}
+function profileRemove(k){try{localStorage.removeItem(k);}catch(e){}try{if(window.ThullaNative)window.ThullaNative.remove(k);}catch(e){}}
 var me = {
-  id: localStorage.getItem("thulla-id") || null,
-  name: localStorage.getItem("thulla-name") || "",
-  username: localStorage.getItem("thulla-username") || "",
-  photo: localStorage.getItem("thulla-photo") || ""
+  id: profileGet("thulla-id") || null,
+  name: profileGet("thulla-name") || "",
+  username: profileGet("thulla-username") || "",
+  photo: profileGet("thulla-photo") || ""
 };
 window.playersDir = window.playersDir || {};
 function saveMe() {
-  localStorage.setItem("thulla-id", me.id);
-  localStorage.setItem("thulla-name", me.name);
-  localStorage.setItem("thulla-username", me.username);
-  if (me.photo) localStorage.setItem("thulla-photo", me.photo);
-  else localStorage.removeItem("thulla-photo");
+  profileSet("thulla-id", me.id);
+  profileSet("thulla-name", me.name);
+  profileSet("thulla-username", me.username);
+  if (me.photo) profileSet("thulla-photo", me.photo);
+  else profileRemove("thulla-photo");
 }
+if (me.id && me.name) saveMe(); // seed native store from existing web login
 function avatarPresenceHtml(name, photo, online, pid, playerNo) {
   var eq = "";
   try { var p = pid ? (window.playersDir || {})[pid] : null; if (p && p.equipped) eq = p.equipped; } catch (e) {}
@@ -947,7 +561,7 @@ function wirePhotoInput(inputId, avatarBoxId) {
 }
 if (!me.id) {
   me.id = "p" + Math.random().toString(36).slice(2, 10);
-  localStorage.setItem("thulla-id", me.id);
+  profileSet("thulla-id", me.id);
 }
 var roomCode = null, room = null, roomUnsub = null;
 var leftRoomCode = null; // room the user intentionally left: never auto-rejoin it
@@ -986,11 +600,32 @@ function cardHtml(card, extraClass) {
     esc(E.rankOf(card)) + "</div><div>" + (SUIT_GLYPH[E.suitOf(card)] || "?") + "</div></div>";
 }
 
+/* ---------- server clock ---------- */
+/* Phone clocks can be minutes off. Heartbeat writes onlineAt as a Firestore
+   serverTimestamp; seeing our own server-stamped heartbeat back gives the
+   offset, and serverNow() is then used for every cross-phone timestamp
+   (invite expiry, voice signal age, presence, room freshness). */
+var _serverOffset = 0, _serverOffsetKnown = false;
+function serverNow() { return Date.now() + _serverOffset; }
+function tsMs(v) {
+  if (!v) return 0;
+  if (typeof v === "number") return v;
+  if (typeof v.toMillis === "function") return v.toMillis();
+  if (typeof v.seconds === "number") return v.seconds * 1000;
+  return Number(v) || 0;
+}
+function noteServerTime(serverMs) {
+  if (!serverMs) return;
+  var off = serverMs - Date.now();
+  if (Math.abs(off) > 7 * 24 * 3600 * 1000) return; // implausible: ignore
+  _serverOffset = off; _serverOffsetKnown = true;
+}
+window.serverNow = serverNow;
 /* ---------- presence ---------- */
 var ONLINE_WINDOW_MS = 100000;
 var RESERVE_IGNORE_MS = 10 * 60 * 1000;
 function isFreshOnline(onlineAt, now) {
-  var age = (now || Date.now()) - (onlineAt || 0);
+  var age = (now || serverNow()) - tsMs(onlineAt);
   return age < ONLINE_WINDOW_MS && age > -ONLINE_WINDOW_MS;
 }
 /* A phone clock running ahead writes onlineAt in the future; uncapped, that
@@ -999,7 +634,7 @@ function isFreshOnline(onlineAt, now) {
    the same heartbeat do not keep re-capping it to "now"). */
 var _onlineCap = {};
 function cappedOnlineAt(id, raw, now) {
-  raw = raw || 0; now = now || Date.now();
+  raw = tsMs(raw); now = now || serverNow();
   if (!raw || raw <= now) { if (id) delete _onlineCap[id]; return raw; }
   var seen = _onlineCap[id];
   if (seen && seen.raw === raw) return seen.capped;
@@ -1047,7 +682,7 @@ function heartbeat() {
   if (!me.name) return;
   var payload = {
     name: me.name, username: me.username,
-    onlineAt: Date.now(), room: (botMode || spectating) ? "" : (roomCode || ""),
+    onlineAt: (!OFFLINE && firebase.firestore.FieldValue) ? firebase.firestore.FieldValue.serverTimestamp() : serverNow(), room: (botMode || spectating) ? "" : (roomCode || ""),
     voice: (voiceOn && roomCode && !botMode) ? roomCode : ""
   };
   // Photo data-URL is big: only rewrite it when it actually changed.
@@ -1082,7 +717,7 @@ function listenLobbyData() {
     joinRequests = [];
     snap.forEach(function (d) {
       var r = d.data(); r.id = d.id;
-      if (Date.now() - (r.createdAt || 0) < 30 * 60 * 1000) joinRequests.push(r);
+      if (serverNow() - tsMs(r.createdAt) < 30 * 60 * 1000) joinRequests.push(r);
     });
     renderJoinRequests();
   }, function () { pollLobbyData(); }));
@@ -1093,7 +728,7 @@ function listenLobbyData() {
       // forever and used to cancel a brand-new request to the same room.
       window._handledJoinReq = window._handledJoinReq || {};
       if (window._handledJoinReq[d.id]) return;
-      if (r.status === "accepted" && roomCode !== r.roomCode && Date.now() - (r.createdAt || 0) < 30 * 60 * 1000) {
+      if (r.status === "accepted" && roomCode !== r.roomCode && serverNow() - tsMs(r.createdAt) < 30 * 60 * 1000) {
         window._handledJoinReq[d.id] = true;
         db.collection("joinRequests").doc(d.id).update({ status: "joined" }).catch(function () {});
         toast("The host accepted your request. Joining the room…");
@@ -1113,12 +748,13 @@ function listenLobbyData() {
       var inv = d.data();
       if (inv.status !== "pending") return;
       if (inviteDismissed(d.id)) return; // back-button dismiss stays dismissed
-      var expiresAt = inv.expiresAt || ((inv.createdAt || 0) + 10000);
-      if (Date.now() > expiresAt + 5000) { // small clock-skew tolerance; invite is 10s
+      var createdMs = tsMs(inv.createdAt);
+      var expiresAt = tsMs(inv.expiresAt) || (createdMs + 10000);
+      if (serverNow() > expiresAt + 5000) { // small tolerance; invite is 10s, server clock
         db.collection("invites").doc(d.id).update({ status: "expired" }).catch(function () {});
         return;
       }
-      pending[d.id] = { id: d.id, roomCode: inv.roomCode || "", fromId: inv.fromId || "", fromName: inv.fromName || "A friend", createdAt: inv.createdAt || 0, expiresAt: expiresAt, type: inv.type || "invite" };
+      pending[d.id] = { id: d.id, roomCode: inv.roomCode || "", fromId: inv.fromId || "", fromName: inv.fromName || "A friend", createdAt: createdMs, expiresAt: expiresAt, type: inv.type || "invite", gameType: inv.gameType === "bluff" ? "bluff" : "thulla" };
       window._notifiedInvites = window._notifiedInvites || {};
       if (!window._notifiedInvites[d.id]) {
         window._notifiedInvites[d.id] = true;
@@ -1137,7 +773,7 @@ function listenLobbyData() {
     snap.forEach(function (d) {
       var inv = d.data();
       if (inv.type !== "reservation" || (inv.status !== "ignored" && inv.status !== "declined")) return;
-      var until = inv.ignoreUntil || ((inv.ignoredAt || inv.createdAt || 0) + RESERVE_IGNORE_MS);
+      var until = tsMs(inv.ignoreUntil) || ((tsMs(inv.ignoredAt) || tsMs(inv.createdAt)) + RESERVE_IGNORE_MS);
       if (!(until > Date.now()) || !inv.toId) return;
       if (reserveIgnoreUntil(inv.toId) < until) { saveReserveIgnore(inv.toId, until); changed = true; }
       if (reservedIds[inv.toId]) { delete reservedIds[inv.toId]; changed = true; }
@@ -1152,7 +788,7 @@ function listenLobbyData() {
 }
 function showNextInvite() {
   if (currentInvite) return;
-  var now = Date.now();
+  var now = serverNow();
   var list = Object.keys(window._pendingInvites || {})
     .map(function (id) { return window._pendingInvites[id]; })
     .filter(function (inv) { return now < (inv.expiresAt || inv.createdAt + 10000) + 5000; })
@@ -1168,7 +804,7 @@ function showNextInvite() {
     $("invite-accept").textContent = currentInvite.roomCode ? "Leave & Join" : "Leave Room";
     $("invite-decline").textContent = "Ignore";
   } else {
-    $("invite-text").textContent = currentInvite.fromName + " invited you to play Thulla!";
+    $("invite-text").textContent = currentInvite.fromName + " invited you to play " + (currentInvite.gameType === "bluff" ? "Bluff" : "Thulla") + "!";
     $("invite-accept").textContent = "Join Room";
     $("invite-decline").textContent = "Decline";
   }
@@ -1199,11 +835,16 @@ function botStats() {
   // Stats can come from the (publicly writable) cloud doc and are rendered as
   // HTML, so only whole numbers are ever let through.
   var raw = {}, out = {};
-  try { raw = JSON.parse(localStorage.getItem(statsKey()) || "{}") || {}; } catch (e) {}
+  try {
+    var a = JSON.parse(localStorage.getItem(statsKey()) || "{}") || {};
+    var b = JSON.parse(nativeGet(statsKey()) || "{}") || {};
+    raw = (Number(b.updatedAt) || 0) > (Number(a.updatedAt) || 0) ? b : a;
+  } catch (e) {}
   ["points", "games", "wins", "bhabhi"].forEach(function (k) { out[k] = Math.max(0, Math.floor(Number(raw[k]) || 0)); });
   out.updatedAt = Math.max(0, Math.floor(Number(raw.updatedAt) || 0));
   return out;
 }
+function saveStats(st) { profileSet(statsKey(), JSON.stringify(st)); }
 function renderStats() {
   var el = $("my-stats");
   if (!el) return;
@@ -1246,7 +887,7 @@ function recordBotResult(game) {
   else if (game.finishOrder[0] === me.id) { st.wins = (st.wins || 0) + 1; st.points = (st.points || 0) + 50; }
   else { st.points = (st.points || 0) + 20; }
   st.updatedAt = Date.now();
-  try { localStorage.setItem(statsKey(), JSON.stringify(st)); } catch (e) {}
+  saveStats(st);
   // Dedupe keys would otherwise pile up in localStorage forever.
   try {
     var cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
@@ -1262,7 +903,11 @@ function recordBotResult(game) {
 }
 function applyPlayers(snap) {
   playersLoaded = true;
-  var now = Date.now();
+  // Our own server-stamped heartbeat calibrates serverNow().
+  if (isServerSnap(snap)) snap.forEach(function (d) {
+    if (d.id === me.id) noteServerTime(tsMs(d.data().onlineAt));
+  });
+  var now = serverNow();
   onlinePlayers = []; allPlayers = [];
   snap.forEach(function (d) {
     var p = d.data();
@@ -1294,7 +939,7 @@ function applyPlayers(snap) {
 }
 function lastSeenText(ts) {
   if (!ts) return "offline";
-  var mins = Math.floor((Date.now() - ts) / 60000);
+  var mins = Math.floor((serverNow() - tsMs(ts)) / 60000);
   if (mins < 1) return "just now";
   if (mins < 60) return mins + " min ago";
   var hrs = Math.floor(mins / 60);
@@ -1392,7 +1037,7 @@ setInterval(function () {
   roomPollAt = now; pollRoom();
 }, 2500);
 function refreshPresenceAges() {
-  var now = Date.now(), changed = false;
+  var now = serverNow(), changed = false;
   allPlayers.forEach(function (p) {
     var online = isFreshOnline(p.onlineAt, now);
     if (p.online !== online) changed = true;
@@ -1433,7 +1078,7 @@ function renderOnline() {
     var p = (window.playersDir || {})[id] || {};
     var onlineNow = isFreshOnline(p.onlineAt);
     var ignoreLeft = Math.max(0, Math.ceil((reserveIgnoreUntil(id) - Date.now()) / 60000));
-    return id + ":" + (onlineNow ? 1 : Math.floor((Date.now() - (p.onlineAt || 0)) / 60000)) + ":" +
+    return id + ":" + (onlineNow ? 1 : Math.floor((serverNow() - tsMs(p.onlineAt)) / 60000)) + ":" +
       (onlineNow ? (p.room || "") : "") + ":" + (reservedIds[id] ? 1 : 0) + ":" + ignoreLeft +
       ":" + (p.name || "") + ":" + (p.equipped || "") + ":" + ((p.photo || "").length) + ":" + ((p.photo || "").slice(-24));
   }).join("|");
@@ -1706,8 +1351,8 @@ function sendInvite(toId) {
   invitedIds[toId] = true; renderInviteList();
   db.collection("invites").add({
     toId: toId, fromId: me.id, fromName: me.name, type: "invite",
-    roomCode: roomCode, status: "pending", createdAt: Date.now(),
-    expiresAt: Date.now() + 10000
+    roomCode: roomCode, status: "pending", createdAt: serverNow(),
+    expiresAt: serverNow() + 10000, gameType: (room && room.gameType === "bluff") ? "bluff" : "thulla"
   }).then(function () {
     toast("Invite sent — expires in 10 seconds");
     // Invite expires after 10 seconds; then the host can invite again.
@@ -1731,7 +1376,7 @@ function sendReservation(toId) {
   db.collection("invites").add({
     toId: toId, fromId: me.id, fromName: me.name, type: "reservation",
     roomCode: (roomCode && !botMode && !spectating) ? roomCode : "",
-    status: "pending", createdAt: Date.now(), expiresAt: Date.now() + 10000
+    status: "pending", createdAt: serverNow(), expiresAt: serverNow() + 10000, gameType: (room && room.gameType === "bluff") ? "bluff" : "thulla"
   }).then(function () {
     toast("Reservation sent — expires in 10 seconds");
     setTimeout(function () { delete reservedIds[toId]; lastOnlineKey = ""; renderOnline(); }, 10000);
@@ -1747,7 +1392,7 @@ function sendJoinRequest(code, hostId) {
   db.collection("joinRequests").add({
     toHostId: hostId, fromId: me.id, fromName: me.name,
     fromUsername: me.username, fromPhoto: me.photo || "",
-    roomCode: code, status: "pending", createdAt: Date.now()
+    roomCode: code, status: "pending", createdAt: serverNow()
   }).then(function () {
     toast("Request sent — waiting for the host to accept");
     setTimeout(function () {
@@ -1981,6 +1626,19 @@ function leaveRoom(removeMe) {
     heartbeat(); show("home"); showNextInvite(); return;
   }
   var code = roomCode;
+  // Leaving a running game counts as Bhabhi/last for the leaver (they never
+  // see the result screen, so record it here; away auto-removal by others
+  // does not run this path). Safe/finished players are not counted.
+  if (removeMe && code && room && room.status === "playing" && room.game &&
+      room.game.status === "playing" && !spectating) {
+    var _meG = (room.game.players || []).find(function (p) { return p.id === me.id; });
+    if (_meG && !_meG.out && !_meG.left && (room.game.leftOrder || []).indexOf(me.id) === -1) {
+      var _st = botStats();
+      _st.games = (_st.games || 0) + 1; _st.bhabhi = (_st.bhabhi || 0) + 1;
+      _st.updatedAt = Date.now(); saveStats(_st); markProfileDirty();
+      syncProfileToCloud(); renderStats();
+    }
+  }
   if (removeMe && code) leftRoomCode = code; // intentional: no lobby auto-rejoin
   if (roomUnsub) { roomUnsub(); roomUnsub = null; }
   roomCode = null; room = null; invitedIds = {}; prevGameSnap = null;
@@ -2781,7 +2439,7 @@ setInterval(function () {
   var turnPlayer = g.players[g.turn];
   var inRoom = (room.players || []).some(function (p) { return p.id === turnPlayer.id; });
   var dir = (window.playersDir || {})[turnPlayer.id];
-  var offline = dir && (Date.now() - (dir.onlineAt || 0) > ONLINE_WINDOW_MS);
+  var offline = dir && (serverNow() - tsMs(dir.onlineAt) > ONLINE_WINDOW_MS);
   var away = !inRoom || offline;
   if (!away || turnPlayer.id === me.id) {
     turnWatch = { key: "", since: 0 };
@@ -2872,7 +2530,7 @@ function voiceSignalRef() {
 }
 function sendSignal(to, type, data) {
   if (!roomCode || botMode) return;
-  voiceSignalRef().add({ from: me.id, to: to, type: type, data: data, createdAt: Date.now() })
+  voiceSignalRef().add({ from: me.id, to: to, type: type, data: data, createdAt: serverNow() })
     .catch(function () {});
 }
 function renderVoice() {
@@ -3231,7 +2889,7 @@ function startVoice(manual) {
         handledSignals[doc.id] = Date.now();
         var sig = doc.data();
         // Old offers/ICE left in the room replayed on rejoin and broke peers.
-        if (Date.now() - (sig.createdAt || 0) > 2 * 60 * 1000) { doc.ref.delete().catch(function () {}); return; }
+        if (serverNow() - tsMs(sig.createdAt) > 2 * 60 * 1000) { doc.ref.delete().catch(function () {}); return; }
         handleSignal(sig);
         doc.ref.delete().catch(function () {});
       });
@@ -3260,7 +2918,7 @@ function startVoice(manual) {
         if (handledSignals[doc.id]) return;
         handledSignals[doc.id] = Date.now();
         var sig2 = doc.data();
-        if (Date.now() - (sig2.createdAt || 0) > 2 * 60 * 1000) { doc.ref.delete().catch(function () {}); return; }
+        if (serverNow() - tsMs(sig2.createdAt) > 2 * 60 * 1000) { doc.ref.delete().catch(function () {}); return; }
         handleSignal(sig2);
         doc.ref.delete().catch(function () {});
       });
@@ -3581,7 +3239,7 @@ $("menu-logout").onclick = function () {
   if (roomCode) leaveRoom(true);
   stopVoice();
   ["thulla-id","thulla-name","thulla-username","thulla-photo","thulla-last-room"]
-    .forEach(function (k) { localStorage.removeItem(k); });
+    .forEach(function (k) { profileRemove(k); });
   me = { id: "p" + Math.random().toString(36).slice(2, 10), name: "", username: "", photo: "" };
   pendingPhoto = ""; selectedCard = null; invitedIds = {}; requestedRooms = {};
   allPlayers = []; onlinePlayers = []; openRooms = []; liveGames = [];
@@ -3630,9 +3288,9 @@ $("invite-decline").onclick = function () {
   if (currentInvite) {
     var inv = currentInvite; currentInvite = null;
     if (inv.type === "reservation" && inv.fromId) {
-      var until = Date.now() + RESERVE_IGNORE_MS;
+      var until = serverNow() + RESERVE_IGNORE_MS;
       db.collection("invites").doc(inv.id).update({
-        status: "ignored", ignoredAt: Date.now(), ignoreUntil: until
+        status: "ignored", ignoredAt: serverNow(), ignoreUntil: until
       }).catch(function () {});
       var mineUpd = {}; mineUpd["reserveIgnoreUntil." + inv.fromId] = until;
       db.collection("players").doc(me.id).update(mineUpd).catch(function () {
@@ -3789,13 +3447,13 @@ function loadCloudProfile() {
       if (cloudAt && localAt && cloudAt !== localAt) {
         // Timestamp decides: spending points lowers the balance, so a stale
         // cloud copy with more points must not refund a purchase.
-        if (cloudAt > localAt) localStorage.setItem(statsKey(), JSON.stringify(p.stats));
+        if (cloudAt > localAt) profileSet(statsKey(), JSON.stringify(p.stats));
         else markProfileDirty();
       } else {
         var cloudNewer = (p.stats.games || 0) > (local.games || 0) ||
           ((p.stats.games || 0) === (local.games || 0) && (p.stats.points || 0) > (local.points || 0));
         if (cloudNewer || !(local.games || local.points)) {
-          localStorage.setItem(statsKey(), JSON.stringify(p.stats));
+          profileSet(statsKey(), JSON.stringify(p.stats));
         } else if ((local.games || 0) > (p.stats.games || 0)) markProfileDirty();
       }
     }
@@ -3843,11 +3501,11 @@ function renderShop() {
       if (it.id === "frame-royal" && me.username !== "kashif99") { toast("Royal Crown Frame is exclusive"); return; }
       var buying = !shop2[it.id];
       if (buying && (st2.points || 0) < it.price) { toast("Not enough points. Win more games!"); return; }
-      var prevStats = localStorage.getItem(statsKey()), prevShop = localStorage.getItem(shopKey());
+      var prevStats = profileGet(statsKey()), prevShop = localStorage.getItem(shopKey());
       if (buying) { st2.points -= it.price; shop2[it.id] = true; }
       shop2.equipped = it.id;
       st2.updatedAt = Date.now(); shop2.updatedAt = st2.updatedAt;
-      localStorage.setItem(statsKey(), JSON.stringify(st2));
+      saveStats(st2);
       localStorage.setItem(shopKey(), JSON.stringify(shop2));
       window._lastEquippedSync = it.id; // single write below covers equipped too
       renderStats(); renderShop(); applyShopStyle(); renderMyProfile();
@@ -3860,7 +3518,7 @@ function renderShop() {
         .catch(function () {
           window._shopBusy = false;
           // Roll back local state so points/item never diverge from server.
-          if (prevStats === null) localStorage.removeItem(statsKey()); else localStorage.setItem(statsKey(), prevStats);
+          if (prevStats === null) profileRemove(statsKey()); else profileSet(statsKey(), prevStats);
           if (prevShop === null) localStorage.removeItem(shopKey()); else localStorage.setItem(shopKey(), prevShop);
           window._lastEquippedSync = shopState().equipped || "";
           renderStats(); renderShop(); applyShopStyle(); renderMyProfile();
@@ -3886,11 +3544,6 @@ function applyShopStyle() {
 }
 setInterval(function () {
   if (document.hidden) return;
-  if (me.username === "kashif99" && !localStorage.getItem("thulla-kashif-6000")) {
-    var st = botStats(); st.points = (st.points || 0) + 6000; st.updatedAt = Date.now();
-    localStorage.setItem(statsKey(), JSON.stringify(st));
-    localStorage.setItem("thulla-kashif-6000", "1"); renderStats(); markProfileDirty(); if (!botMode) syncProfileToCloud();
-  }
   // Rebuilding the shop DOM every 3s interrupted scrolling/taps; only
   // re-render while the shop overlay is actually open.
   var overlay = $("shop-overlay");
