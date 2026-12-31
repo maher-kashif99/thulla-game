@@ -77,7 +77,7 @@
     var idx = state.players.findIndex(function (p) { return p.id === pid; });
     if (idx === -1 || idx !== state.turn) return [];
     var hand = state.players[idx].hand;
-    if (state.trickNo === 1 && state.trick.length === 0) return ["S-A"];
+    if (state.trickNo === 1 && state.trick.length === 0) return hand.indexOf("S-A") !== -1 ? ["S-A"] : [];
     if (state.trick.length === 0) return hand.slice();
     var led = ledSuit(state);
     var follow = hand.filter(function (c) { return suitOf(c) === led; });
@@ -176,7 +176,9 @@
       state.trickPlayers = activePlayers(state).map(function (p) { return p.id; });
     }
     if (state.trick.some(function (t) { return t.pid === pid; })) throw new Error("Already played in this trick");
-    player.hand.splice(player.hand.indexOf(card), 1);
+    var cardIdx = player.hand.indexOf(card);
+    if (cardIdx === -1) throw new Error("Card not in hand: " + card);
+    player.hand.splice(cardIdx, 1);
     state.trick.push({ pid: pid, card: card });
     state.version += 1;
 
@@ -280,8 +282,12 @@
         state.pile = []; state.lastPlay = null; state.claimRank = null;
         state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
         if (thrower.hand.length === 0) {
-          if (bluffMarkSafe(state, thrower)) return state;
+          var throwerFinished = bluffMarkSafe(state, thrower);
+          state.event = player.name + " left the game — pile discarded. " + state.event;
+          if (throwerFinished) return state;
           state.turn = bluffNext(state, state.turn);
+          state.event += " " + state.players[state.turn].name + " leads";
+          return state;
         }
         state.event = player.name + " left the game — pile discarded. " +
           state.players[state.turn].name + " leads";
@@ -386,6 +392,9 @@
     return false;
   }
   // Next player playing/passing accepts the pending empty hand as safe.
+  // Returns false (nothing pending), "confirmed", or "finished". The
+  // caller's own play/pass is then applied on the cleared pile, so their
+  // action is never silently consumed by the confirmation.
   function bluffConfirmPending(state, actorIdx) {
     if (!state.pendingWin || state.players[actorIdx].id === state.pendingWin) return false;
     var w = state.players.find(function (p) { return p.id === state.pendingWin; });
@@ -393,17 +402,20 @@
     if (!w || w.hand.length !== 0) return false;
     var finished = bluffMarkSafe(state, w);
     state.pile = []; state.lastPlay = null; state.claimRank = null; state.passes = 0; state.passedBy = []; state.claimLeader = null; state.claimPlayed = [];
-    if (!finished) {
-      state.turn = actorIdx;
-      state.event += " — pile discarded, " + state.players[actorIdx].name + " leads";
+    if (finished) {
+      state.event = w.name + " is safe — " + state.event;
+      return "finished";
     }
-    return true;
+    state.turn = actorIdx;
+    state.event += " — pile discarded";
+    return "confirmed";
   }
   function bluffPlay(state, pid, cards, claimRank) {
     var idx = state.players.findIndex(function (p) { return p.id === pid; });
     if (state.status !== "playing" || idx !== state.turn) throw new Error("Not your turn");
     if (!cards || cards.length < 1 || cards.length > 4) throw new Error("Play 1-4 cards");
-    if (state.claimRank && claimRank !== state.claimRank) throw new Error("Claim must be " + state.claimRank);
+    var pendingByOther = !!(state.pendingWin && state.pendingWin !== pid);
+    if (state.claimRank && !pendingByOther && claimRank !== state.claimRank) throw new Error("Claim must be " + state.claimRank);
     if (RANKS.indexOf(claimRank) === -1) throw new Error("Choose a claim rank");
     var player = state.players[idx];
     var handCopy = player.hand.slice();
@@ -412,7 +424,12 @@
       if (ci === -1) throw new Error("Card not in hand");
       handCopy.splice(ci, 1);
     });
-    if (bluffConfirmPending(state, idx)) { state.version += 1; return state; }
+    var confirmNote = "";
+    if (pendingByOther) {
+      var confirmed = bluffConfirmPending(state, idx);
+      if (confirmed === "finished") { state.version += 1; return state; }
+      if (confirmed) confirmNote = state.event + ". ";
+    }
     player.hand = handCopy;
     state.pile = state.pile.concat(cards);
     state.lastPlay = { pid: pid, cards: cards.slice(), claimRank: claimRank, count: cards.length };
@@ -424,7 +441,7 @@
     state.claimRank = claimRank; state.passes = 0; state.passedBy = []; state.revealed = null;
     state.pendingWin = player.hand.length === 0 ? pid : null;
     state.version += 1;
-    state.event = player.name + " played " + cards.length + (cards.length === 1 ? " card" : " cards") + " face down claiming " + claimRank;
+    state.event = confirmNote + player.name + " played " + cards.length + (cards.length === 1 ? " card" : " cards") + " face down claiming " + claimRank;
     state.turn = bluffNext(state, idx);
     return state;
   }
@@ -446,7 +463,13 @@
     state.pile = []; state.lastPlay = null; state.claimRank = null; state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = []; state.pendingWin = null;
     state.version += 1;
     // Honest empty-hand bluffer is safe; game continues until one remains.
-    if (honest && bluffer.hand.length === 0 && bluffMarkSafe(state, bluffer)) return state;
+    // Keep the honest/shown-cards info in the event instead of overwriting it.
+    if (honest && bluffer.hand.length === 0 && !bluffer.out) {
+      var honestEvent = state.event;
+      var bluffFinished = bluffMarkSafe(state, bluffer);
+      state.event = honestEvent + " — " + state.event;
+      if (bluffFinished) return state;
+    }
     // Turn after show: honest -> thrower plays again; bluff caught -> challenger plays.
     var nextPlayer = honest ? bluffer : challenger;
     state.turn = state.players.findIndex(function (p) { return p.id === nextPlayer.id; });
@@ -457,7 +480,18 @@
     var idx = state.players.findIndex(function (p) { return p.id === pid; });
     if (state.status !== "playing" || idx !== state.turn) throw new Error("Not your turn");
     if (!state.lastPlay) throw new Error("You must play first");
-    if (bluffConfirmPending(state, idx)) { state.version += 1; return state; }
+    if (state.pendingWin && state.pendingWin !== pid) {
+      var passConfirmed = bluffConfirmPending(state, idx);
+      if (passConfirmed) {
+        state.version += 1;
+        if (passConfirmed === "finished") return state;
+        // The pass itself still counts: turn moves on, next player leads.
+        state.turn = bluffNext(state, idx);
+        state.event += ". " + state.players[idx].name + " passed — " +
+          state.players[state.turn].name + " leads";
+        return state;
+      }
+    }
     // Full cycle: everyone played this claim and turn is back to the leader.
     // Leader passing (no Show) discards the pile and the leader leads a new
     // claim/rank himself; turn does NOT move to the last player.
@@ -483,8 +517,11 @@
       state.pile = []; state.lastPlay = null; state.claimRank = null; state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
       if (leaderP && leaderP.hand.length === 0) {
         state.pendingWin = null;
-        if (bluffMarkSafe(state, leaderP)) return state;
+        var passFinished = bluffMarkSafe(state, leaderP);
+        state.event = "Everyone passed — pile discarded. " + state.event;
+        if (passFinished) return state;
         state.turn = bluffNext(state, state.players.findIndex(function (p) { return p.id === leaderId; }));
+        state.event += " " + state.players[state.turn].name + " leads";
         return state;
       }
       state.event = "Everyone passed — pile discarded. " + leaderP.name + " leads";
