@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="11.7";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="11.8";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -215,7 +215,7 @@
   <button class="menu-item" id="menu-howto">📖 How to Play</button>
   <button class="menu-item" id="menu-get-apk">📥 Get APK File</button>
   <button class="menu-item" id="menu-logout">🚪 Log Out</button>
-  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v11.7</div>
+  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v11.8</div>
 </aside>
 <div class="wrap">
   <h1>♠ Thulla Game</h1>
@@ -446,7 +446,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=11.7"></script>
+<script src="game-engine.js?v=11.8"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -689,7 +689,7 @@ if (E) {
       state.waste = state.waste.concat(trickCards.filter(function (c) { return c !== drew; }));
       state.trick.forEach(function (t) { if (t.pid !== leader.id) markOutT(state.players.find(function (p) { return p.id === t.pid; })); });
     }
-    state.lastTrick = state.trick.slice(); state.trick = []; state.trickNo += 1;
+    state.lastTrick = state.trick.slice(); state.trick = []; state.trickPlayers = []; state.trickNo += 1;
     var act = activeT(state);
     if (act.length === 1) {
       state.status = "finished"; state.bhabhi = act[0].id;
@@ -741,7 +741,7 @@ if (E) {
         });
       }
       if (claimBroken) {
-        state.lastPlay = null; state.claimRank = null;
+        state.pile = []; state.lastPlay = null; state.claimRank = null;
         state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
       }
       var activeB = bluffActive(state);
@@ -980,11 +980,18 @@ function reserveIgnoreUntil(toId) {
 }
 function heartbeat() {
   if (!me.name) return;
-  db.collection("players").doc(me.id).set({
-    name: me.name, username: me.username, photo: me.photo || "",
+  var payload = {
+    name: me.name, username: me.username,
     onlineAt: Date.now(), room: (botMode || spectating) ? "" : (roomCode || ""),
     voice: (voiceOn && roomCode && !botMode) ? roomCode : ""
-  }, { merge: true }).catch(function () {});
+  };
+  // Photo data-URL is big: only rewrite it when it actually changed.
+  if (window._hbPhoto !== (me.photo || "")) { payload.photo = me.photo || ""; window._hbPhoto = me.photo || ""; }
+  var sig = payload.name + "|" + payload.username + "|" + payload.room + "|" + payload.voice + "|" + ("photo" in payload ? "p" : "");
+  // focus+pageshow+visibility fire together on tab return: one write is enough.
+  if (window._hbSig === sig && Date.now() - (window._hbAt || 0) < 8000) return;
+  window._hbSig = sig; window._hbAt = Date.now();
+  db.collection("players").doc(me.id).set(payload, { merge: true }).catch(function () { window._hbSig = ""; window._hbPhoto = undefined; });
 }
 setInterval(heartbeat, 45000);
 function markOfflineNow() {
@@ -1039,7 +1046,7 @@ function listenLobbyData() {
       var inv = d.data();
       if (inv.status !== "pending") return;
       var expiresAt = inv.expiresAt || ((inv.createdAt || 0) + 10000);
-      if (Date.now() > expiresAt + 60000) { // clock-skew tolerance
+      if (Date.now() > expiresAt + 5000) { // small clock-skew tolerance; invite is 10s
         db.collection("invites").doc(d.id).update({ status: "expired" }).catch(function () {});
         return;
       }
@@ -1080,7 +1087,7 @@ function showNextInvite() {
   var now = Date.now();
   var list = Object.keys(window._pendingInvites || {})
     .map(function (id) { return window._pendingInvites[id]; })
-    .filter(function (inv) { return now < (inv.expiresAt || inv.createdAt + 10000) + 60000; })
+    .filter(function (inv) { return now < (inv.expiresAt || inv.createdAt + 10000) + 5000; })
     // Regular invites wait until you are out of a room; a reservation is
     // meant for someone already in a room, so it shows right away.
     .filter(function (inv) { return inv.type === "reservation" || !(roomCode && !botMode && !spectating); })
@@ -1099,7 +1106,7 @@ function showNextInvite() {
   $("invite-pop").classList.remove("hidden");
   // Auto-dismiss when the 10-second invite expires.
   var shownId = currentInvite.id;
-  var waitMs = Math.max(10000, (currentInvite.expiresAt || now + 10000) - now);
+  var waitMs = Math.max(1000, (currentInvite.expiresAt || now + 10000) - now);
   setTimeout(function () {
     if (currentInvite && currentInvite.id === shownId) {
       db.collection("invites").doc(shownId).update({ status: "expired" }).catch(function () {});
@@ -1265,15 +1272,20 @@ function reprocessRooms() {
 /* Polling fallback: guarantees fresh data even if the live listener stalls
    (some phone WebViews drop the realtime connection). */
 function pollLobbyData() {
-  if (!isLoggedIn()) return;
-  db.collection("players").get({ source: "server" }).then(applyPlayers).catch(function () {});
-  db.collection("rooms").get({ source: "server" }).then(processRoomsSnapshot).catch(function () {});
+  if (!isLoggedIn() || window._lobbyPolling) return;
+  if (Date.now() - (window._lobbyPollAt || 0) < 10000) return; // tab-return burst guard
+  window._lobbyPollAt = Date.now(); window._lobbyPolling = true;
+  Promise.all([
+    db.collection("players").get({ source: "server" }).then(function (snap) { window._playersLiveAt = Date.now(); applyPlayers(snap); }),
+    db.collection("rooms").get({ source: "server" }).then(processRoomsSnapshot)
+  ]).catch(function () {}).finally(function () { window._lobbyPolling = false; });
 }
 var moveSyncPending = 0, moveSyncSettledAt = 0;
 function pollRoom() {
   if (!roomCode || botMode) return;
-  db.collection("rooms").doc(roomCode).get({ source: "server" }).then(function (doc) {
-    if (!doc.exists) return;
+  var code = roomCode;
+  db.collection("rooms").doc(code).get({ source: "server" }).then(function (doc) {
+    if (!doc.exists || roomCode !== code) return; // stale response for a room we left
     var fresh = doc.data();
     // A lower server version is normally our own optimistic move still
     // syncing. But if that move failed to save, the guard blocked every
@@ -1324,13 +1336,18 @@ function refreshPresenceAges() {
 }
 setInterval(function () { if (me.name && !document.hidden) refreshPresenceAges(); }, 5000);
 setInterval(function(){ if (!document.hidden && me.name && Date.now() - (window._playersLiveAt || 0) > 50000) pollLobbyData(); }, 25000);
+function refreshNow() {
+  if (Date.now() - (window._refreshAt || 0) < 3000) return;
+  window._refreshAt = Date.now();
+  heartbeat(); pollLobbyData(); pollRoom();
+}
 document.addEventListener("visibilitychange", function () {
-  if (!document.hidden) { heartbeat(); pollLobbyData(); pollRoom(); if (voiceOn) connectVoicePeers(); }
+  if (!document.hidden) { refreshNow(); if (voiceOn) connectVoicePeers(); }
   else heartbeat(); // fresh timestamp before backgrounding (WhatsApp etc.)
 });
-window.addEventListener("focus", function () { heartbeat(); pollLobbyData(); pollRoom(); });
-window.addEventListener("pageshow", function () { heartbeat(); pollLobbyData(); pollRoom(); });
-window.thullaRefresh = function () { heartbeat(); pollLobbyData(); pollRoom(); };
+window.addEventListener("focus", refreshNow);
+window.addEventListener("pageshow", refreshNow);
+window.thullaRefresh = refreshNow;
 
 var lastOnlineKey = "";
 function renderOnline() {
@@ -1924,13 +1941,15 @@ function sendEmoji(emoji) {
 var lastChatSentAt = 0;
 function sendChat(where) {
   if (spectating && room && room.status === "playing") { toast("Spectators cannot chat during the game"); return; }
+  var input0 = $("chat-input-" + where);
+  if (!input0 || !input0.value.trim()) return; // empty Send must not arm the rate limit
   if (Date.now() - lastChatSentAt < 1000) {
     if (Date.now() - (window._chatLimitToastAt || 0) > 2000) { window._chatLimitToastAt = Date.now(); toast("Slow down — wait a second between messages"); }
     return;
   }
   lastChatSentAt = Date.now();
   var input = $("chat-input-" + where);
-  var text = input.value.trim();
+  var text = input.value.trim().slice(0, 200);
   if (!text) return;
   input.value = "";
   var msg = { from: me.id, name: me.name, text: text, at: Date.now() };
@@ -2057,6 +2076,7 @@ function renderRoom() {
           if (r.status !== "lobby") return;
           var ps = r.players || [];
           if (ps.some(function (p) { return p.id === me.id; })) return;
+          if (ps.length >= 8) return; // room cap also applies to auto-rejoin
           ps.push({ id: me.id, name: me.name, username: me.username, photo: me.photo || "", joinedAt: Date.now() });
           tx.update(ref, { players: ps, updatedAt: Date.now() });
         });
@@ -2345,7 +2365,7 @@ function renderBluff(game) {
   var claimSel = $("bluff-claim");
   if (game.claimRank) { claimSel.value = game.claimRank; claimSel.disabled = true; }
   else claimSel.disabled = false;
-  $("bluff-play").disabled = !myTurn;
+  $("bluff-play").disabled = !myTurn || !bluffSelected.length;
   $("bluff-challenge").disabled = !myTurn || !game.lastPlay;
   $("bluff-pass").disabled = !myTurn || !game.lastPlay;
   $("bluff-play").onclick = function () { submitBluff("play"); };
@@ -2566,9 +2586,18 @@ function scheduleBots() {
   botTimer = setTimeout(function () {
     if (!botMode || !room || !room.game || room.game.status !== "playing") return;
     var tp = room.game.players[room.game.turn];
-    if (tp.id === me.id) return;
-    if (room.game.type === "bluff") { var mv = botBluffChoose(room.game, tp.id); submitBluff(mv.action, tp.id, mv.cards, mv.claim); }
-    else submitMove(tp.id, botChoose(room.game, tp.id));
+    if (!tp || tp.id === me.id) return;
+    try {
+      if (room.game.type === "bluff") { var mv = botBluffChoose(room.game, tp.id); submitBluff(mv.action, tp.id, mv.cards, mv.claim); }
+      else submitMove(tp.id, botChoose(room.game, tp.id));
+    } catch (e) {}
+    // Watchdog: if the bot move did not land, try again instead of stalling forever.
+    setTimeout(function () {
+      if (botMode && room && room.game && room.game.status === "playing") {
+        var tp2 = room.game.players[room.game.turn];
+        if (tp2 && tp2.id === tp.id) scheduleBots();
+      }
+    }, 2500);
   }, Math.max(1000, thullaLockUntil - Date.now() + 300));
 }
 
@@ -2790,8 +2819,10 @@ function toggleSpeaker() {
 function watchSpeaking(pid, stream) {
   try {
     var ctx = ensureAudio(); if (!ctx) return;
+    var oldA = analysers[pid];
+    if (oldA && oldA._src) { try { oldA._src.disconnect(); } catch (e) {} }
     var src = ctx.createMediaStreamSource(stream);
-    var analyser = ctx.createAnalyser(); analyser.fftSize = 512;
+    var analyser = ctx.createAnalyser(); analyser.fftSize = 512; analyser._src = src;
     src.connect(analyser);
     analysers[pid] = analyser;
   } catch (e) {}
@@ -2982,7 +3013,7 @@ function recoverMic() {
   getMic(true).then(function (stream) {
     micRecovering = false;
     if (!voiceOn || !roomCode) return; // stream stays cached in _iosMicStream
-    localStream = stream; micOn = true;
+    localStream = stream; var newT0 = stream.getAudioTracks()[0]; if (newT0) newT0.enabled = micOn; // recovery must not unmute a muted user
     var newTrack = stream.getAudioTracks()[0];
     Object.keys(voicePeers).forEach(function (pid) {
       var pc = voicePeers[pid].pc, swapped = false;
@@ -3111,7 +3142,7 @@ function stopVoice() {
   resumeSfxAfterVoice();
   heartbeat();
   if (localStream) { localStream.getTracks().forEach(function (t) { t.stop(); }); if (window._iosMicStream === localStream) window._iosMicStream = null; localStream = null; }
-  if (window._iosMicStream && !window._iosMicStream.getAudioTracks().some(function(t){return t.readyState==="live";})) window._iosMicStream = null;
+  if (window._iosMicStream) { window._iosMicStream.getTracks().forEach(function (t) { t.stop(); }); window._iosMicStream = null; } // mic must not stay live after leaving voice
   renderVoice();
 }
 function toggleVoice() { if (voiceOn) { stopVoice(); toast("Voice disconnected"); } else startVoice(); }
@@ -3628,7 +3659,7 @@ function renderShop() {
   });
 }
 function applyShopStyle() {
-  try { var _eq = shopState().equipped || ""; if (me.id && window._lastEquippedSync !== _eq) { window._lastEquippedSync = _eq; db.collection("players").doc(me.id).set({ equipped: _eq }, { merge: true }).catch(function(){}); } } catch (e) {}
+  try { var _eq = shopState().equipped || ""; if (me.id && me.username && window._lastEquippedSync !== _eq) { window._lastEquippedSync = _eq; db.collection("players").doc(me.id).set({ equipped: _eq }, { merge: true }).catch(function(){ window._lastEquippedSync = undefined; }); } } catch (e) {}
   if (me.username === "kashif99") { var _s = shopState(); if (!_s["frame-royal"]) { _s["frame-royal"] = true; _s.equipped = "frame-royal"; saveShop(_s); } }
   var shop = shopState(), eq = shop.equipped || "";
   if (eq && !shop[eq]) eq = ""; // equipped item must actually be owned
@@ -3643,6 +3674,7 @@ function applyShopStyle() {
   window._specialSound = !!shop["sound-special"] && eq === "sound-special";
 }
 setInterval(function () {
+  if (document.hidden) return;
   if (me.username === "kashif99" && !localStorage.getItem("thulla-kashif-6000")) {
     var st = botStats(); st.points = (st.points || 0) + 6000;
     localStorage.setItem(statsKey(), JSON.stringify(st));
@@ -3763,9 +3795,11 @@ else if (me.username) {
   var oldChat = sendChat;
   sendChat = function (where) {
     if (!botMode) { oldChat(where); return; }
-    if (Date.now() - lastChatSentAt < 1000) { toast("Slow down — wait a second between messages"); return; }
+    var input0 = $("chat-input-" + where);
+  if (!input0 || !input0.value.trim()) return; // empty Send must not arm the rate limit
+  if (Date.now() - lastChatSentAt < 1000) { toast("Slow down — wait a second between messages"); return; }
     lastChatSentAt = Date.now();
-    var input = $("chat-input-" + where), text = input.value.trim(), here = room;
+    var input = $("chat-input-" + where), text = input.value.trim().slice(0, 200), here = room;
     if (!text || !here) return;
     input.value = "";
     function add(from, name, t) {
@@ -3877,6 +3911,10 @@ else if (me.username) {
 </script>
 <script>
 window.thullaBack = function () {
+  var gate = document.getElementById("sound-gate");
+  if (gate && !gate.classList.contains("hidden")) return true; // consume back behind the gate
+  var invPop = document.getElementById("invite-pop");
+  if (invPop && !invPop.classList.contains("hidden")) { invPop.classList.add("hidden"); if (typeof currentInvite !== "undefined") currentInvite = null; if (typeof showNextInvite === "function") showNextInvite(); return true; }
   var howto = document.getElementById("howto-overlay");
   if (howto && !howto.classList.contains("hidden")) { howto.classList.add("hidden"); return true; }
   var bots = document.getElementById("bot-options-overlay");

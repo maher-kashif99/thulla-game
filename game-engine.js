@@ -241,7 +241,7 @@
         });
       }
       if (claimBroken) {
-        state.lastPlay = null; state.claimRank = null;
+        state.pile = []; state.lastPlay = null; state.claimRank = null;
         state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
       }
       var activeB = bluffActive(state);
