@@ -186,6 +186,10 @@ function removePlayerFromRoom(code, pid, expectedVersion) {
       if (!doc.exists) return;
       var r = doc.data();
       if (expectedVersion != null && (!r.game || r.game.version !== expectedVersion)) return;
+      // Away-removal only: room activity in the last 45s (move/chat) means
+      // the game is live; never remove on stale presence alone. Explicit
+      // leave passes expectedVersion=null and is unaffected.
+      if (expectedVersion != null && Date.now() - (r.updatedAt || r.createdAt || 0) < 45000) return;
       var players = (r.players || []).filter(function (p) { return p.id !== pid; });
       if (!players.length) { tx.delete(ref); return; }
       var upd = { players: players, updatedAt: Date.now() };

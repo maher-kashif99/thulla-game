@@ -41,7 +41,7 @@ function renderVoice() {
       statusEl.innerHTML = '<div class="empty">No one is in voice yet</div>';
       return;
     }
-    statusEl.innerHTML = '<div class="voice-people">' + inVoice.map(function (p) {
+    var _vh = '<div class="voice-people">' + inVoice.map(function (p) {
       var speaking = speakingNow[p.id];
       var conn = "";
       if (p.id !== me.id && voicePeers[p.id]) {
@@ -51,6 +51,7 @@ function renderVoice() {
       return '<span class="voice-chip' + (speaking ? " speaking" : "") + '">' +
         (speaking ? "🗣️ " : "🎙️ ") + esc(p.name) + (p.id === me.id ? " (you)" : "") + conn + "</span>";
     }).join("") + "</div>";
+    if (statusEl._vh !== _vh) { statusEl._vh = _vh; statusEl.innerHTML = _vh; } // no DOM rebuild when unchanged
   });
 }
 function toggleMic() {
@@ -74,6 +75,10 @@ function toggleSpeaker() {
   renderVoice();
 }
 function watchSpeaking(pid, stream) {
+  // iOS Safari: feeding the mic stream into WebAudio can silence/route the
+  // mic track (one-way voice). Self speaking-chip is cosmetic; skip on iOS.
+  if (pid === me.id && (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1))) return;
   try {
     var ctx = ensureAudio(); if (!ctx) return;
     var oldA = analysers[pid];
@@ -84,7 +89,51 @@ function watchSpeaking(pid, stream) {
     analysers[pid] = analyser;
   } catch (e) {}
 }
-setInterval(function () { if (voiceOn) connectVoicePeers(); }, 8000);
+setInterval(function () {
+  if (!voiceOn) return;
+  // Self-heal a silent sender (iPad one-way voice: peer ✅ connected and
+  // they hear us, but our mic track is missing/disabled/recvonly, so they
+  // hear nothing). Verify every peer actually sends the live mic track.
+  if (localStream && micStreamLive(localStream)) {
+    var myTrack = localStream.getAudioTracks()[0];
+    if (myTrack) myTrack.enabled = micOn;
+    Object.keys(voicePeers).forEach(function (pid) {
+      var entry = voicePeers[pid];
+      if (!entry || !entry.pc || entry.pc.connectionState === "closed") return;
+      var sender = null, recvonly = false;
+      try {
+        entry.pc.getTransceivers().forEach(function (tr) {
+          if (tr.receiver && tr.receiver.track && tr.receiver.track.kind === "audio") {
+            if (tr.direction === "recvonly" || tr.direction === "inactive") recvonly = true;
+            if (tr.sender && tr.sender.track && tr.sender.track.kind === "audio") sender = tr.sender;
+          }
+        });
+      } catch (e) {}
+      if (sender && sender.track === myTrack && !recvonly) return; // healthy
+      if (sender && sender.replaceTrack) {
+        sender.replaceTrack(myTrack).then(function () {
+          try { entry.pc.getTransceivers().forEach(function (tr) {
+            if (tr.sender === sender && (tr.direction === "recvonly" || tr.direction === "inactive"))
+              tr.direction = "sendrecv";
+          }); } catch (e) {}
+        }).catch(function () {
+          if (voicePeers[pid] !== entry) return;
+          closeVoicePeer(pid);
+          if (me.id < pid) connectToPeer(pid); else sendSignal(pid, "reoffer", "");
+        });
+      } else if (entry.pc.connectionState === "connected") {
+        // Connected but sending nothing: rebuild this peer with the mic.
+        closeVoicePeer(pid);
+        if (me.id < pid) connectToPeer(pid); else sendSignal(pid, "reoffer", "");
+      }
+    });
+  }
+  // Remote audio element paused by autoplay policy: retry (cheap, 8s).
+  if (speakerOn) document.querySelectorAll("audio[id^='voice-audio-']").forEach(function (a) {
+    if (a.paused && a.srcObject) a.play().catch(function () {});
+  });
+  connectVoicePeers();
+}, 8000);
 setInterval(function () {
   var changed = false;
   Object.keys(analysers).forEach(function (pid) {
@@ -134,6 +183,10 @@ function makePeer(pid) {
     if (stream && audio.srcObject !== stream) audio.srcObject = stream;
     audio.muted = !speakerOn; audio.volume = 1;
     if (stream) watchSpeaking(pid, stream);
+    if (e.track) e.track.onunmute = function () { tryPlayLater(); };
+    function tryPlayLater() { setTimeout(function () {
+      if (voiceOn && speakerOn && audio.paused && audio.srcObject) audio.play().catch(function () {});
+    }, 300); }
     resumeSfxAfterVoice();
     var gen = ++entry.playGen;
     (entry.playTimers || []).forEach(function (t) { clearTimeout(t); });
@@ -227,7 +280,11 @@ function handleSignalInner(sig) {
   }
   var entry = makePeer(pid);
   if (sig.type === "offer") {
-    entry.pc.setRemoteDescription(new RTCSessionDescription(JSON.parse(sig.data)))
+    var _offerDesc = new RTCSessionDescription(JSON.parse(sig.data));
+    var _pre = (entry.pc.signalingState !== "stable" && entry.pc.setLocalDescription)
+      ? entry.pc.setLocalDescription({ type: "rollback" }).catch(function () {})
+      : Promise.resolve();
+    _pre.then(function () { return entry.pc.setRemoteDescription(_offerDesc); })
       .then(function () {
         entry.remoteSet = true;
         entry.pendingIce.forEach(function (c) { entry.pc.addIceCandidate(c).catch(function () {}); });

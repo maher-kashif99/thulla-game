@@ -93,6 +93,7 @@ function submitBluff(action, pid, cards, claim) {
   var status = game.status === "finished" ? "finished" : "playing";
   room.game = game; room.status = status; renderRoom();
   if (botMode) { saveBotGame(); scheduleBots(); return; }
+  if (pid === me.id) heartbeat(); // a move proves presence (sig-deduped)
   var code = roomCode, ref = db.collection("rooms").doc(code);
   var expected = game.version - 1, applied = false;
   moveSyncPending++;

@@ -396,6 +396,7 @@ function submitMove(pid, card) {
   // Optimistic local render, then sync. Transaction guards against stale state.
   room.game = game; room.status = status; renderRoom();
   if (botMode) { saveBotGame(); scheduleBots(); return; }
+  if (pid === me.id) heartbeat(); // a move proves presence (sig-deduped)
   var moveRoomCode = roomCode;
   var ref = db.collection("rooms").doc(moveRoomCode);
   var expectedVersion = game.version - 1;
@@ -435,7 +436,14 @@ setInterval(function () {
   var inRoom = (room.players || []).some(function (p) { return p.id === turnPlayer.id; });
   var dir = (window.playersDir || {})[turnPlayer.id];
   var offline = dir && (serverNow() - tsMs(dir.onlineAt) > ONLINE_WINDOW_MS);
-  var away = !inRoom || offline;
+  // Presence alone must never end a live game: iPad Safari heartbeat can
+  // lag/throttle (or pagehide marks offline) while the player is actively
+  // playing and voice-connected. Recent room activity (a move/chat just
+  // happened) or a connected voice peer proves they are present.
+  var recentActivity = Date.now() - (room.updatedAt || room.createdAt || 0) < 60000;
+  var voiceAlive = !!(voicePeers[turnPlayer.id] && voicePeers[turnPlayer.id].pc &&
+    voicePeers[turnPlayer.id].pc.connectionState === "connected");
+  var away = (!inRoom || offline) && !recentActivity && !voiceAlive;
   if (!away || turnPlayer.id === me.id) {
     turnWatch = { key: "", since: 0 };
     if (banner) banner.classList.add("hidden");
@@ -443,7 +451,11 @@ setInterval(function () {
   }
   var key = roomCode + ":" + g.version + ":" + g.turn;
   if (turnWatch.key !== key) turnWatch = { key: key, since: Date.now() };
-  var left = Math.max(0, 35 - Math.floor((Date.now() - turnWatch.since) / 1000));
+  // Removing a player in a 2-player game ends it and makes the other
+  // Bhabhi, so that case gets a much longer grace than 3+ players.
+  var activeCount = g.players.filter(function (p) { return !p.out; }).length;
+  var awayLimit = activeCount <= 2 ? 90 : 35;
+  var left = Math.max(0, awayLimit - Math.floor((Date.now() - turnWatch.since) / 1000));
   if (banner) {
     banner.classList.remove("hidden");
     banner.textContent = "⏳ " + turnPlayer.name + " is away — will be removed in " + left + "s (no bot will play)";

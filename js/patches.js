@@ -82,6 +82,15 @@
     if (turnWatch.key !== roomCode + ":" + g.version + ":" + g.turn || tp.id === me.id) return;
     var rank = g.players.findIndex(function (p) { return p.id === me.id; });
     if (rank < 0 || Date.now() < thullaLockUntil || Date.now() - turnWatch.since < 45000 + rank * 5000) return;
+    // Recheck at removal time (this backup previously removed blindly):
+    // player back online / room just active / voice connected = present.
+    var dir2 = (window.playersDir || {})[tp.id];
+    var stillOffline = !(room.players || []).some(function (p) { return p.id === tp.id; }) ||
+      (dir2 && serverNow() - tsMs(dir2.onlineAt) > ONLINE_WINDOW_MS);
+    var recent2 = Date.now() - (room.updatedAt || room.createdAt || 0) < 60000;
+    var voice2 = !!(typeof voicePeers !== "undefined" && voicePeers[tp.id] && voicePeers[tp.id].pc &&
+      voicePeers[tp.id].pc.connectionState === "connected");
+    if (!stillOffline || recent2 || voice2) { turnWatch = { key: "", since: 0 }; return; }
     turnWatch = { key: "", since: 0 };
     toast("🚪 " + tp.name + " was away — removed, game continues");
     removePlayerFromRoom(roomCode, tp.id, g.version);
