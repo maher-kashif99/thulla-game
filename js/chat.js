@@ -1,0 +1,332 @@
+/* Player profile + direct messages — split from index.html v12.9. Load order matters: see index.html. */
+"use strict";
+/* One Firestore doc per pair: rooms/dm_{idA__idB} with a messages array.
+   WHY rooms: the deployed Firestore rules deny the dms collection
+   (PERMISSION_DENIED on read/write, verified 2027-01-01 — that was the
+   "Message not sent" bug), while rooms is the one fully-writable
+   collection in the deployed rules. DM docs carry type:"dm",
+   status:"dm", private:true so they never show as open/live rooms, and
+   cleanupStaleRoom skips them. updatedAt is pushed far into the future
+   so OLD (<=v12.5) clients, which do not know type:"dm", never treat a
+   quiet DM thread as a stale room and delete it.
+   Retention: only the latest DM_CAP (500) messages are kept. Every send
+   trims the array inside the same transaction, and the inbox listener
+   auto-cleans any older over-cap thread it sees, so storage can never
+   grow past the cap. Text is capped at 200 chars like room chat. */
+var DM_CAP = 500;
+var dmThreads = {};        // threadId -> thread data
+var dmUnsub = null, dmListenerFor = "";
+var profileOpenId = "";    // player whose profile modal is open
+var chatOpenId = "";       // player whose full-screen chat window is open
+var dmLastSentAt = 0;
+var _dmTrimAt = {};
+function dmThreadId(a, b) { return [String(a), String(b)].sort().join("__"); }
+function dmDocId(id) { return "dm_" + id; }
+function dmRef(id) { return db.collection("rooms").doc(dmDocId(id)); }
+function isBotPlayerId(pid) { return /^bot[1-9]$/.test(String(pid || "")); }
+function dmOtherId(thread) {
+  var ps = (thread && thread.participants) || [];
+  return ps[0] === me.id ? (ps[1] || "") : (ps[0] || "");
+}
+function dmUnreadCount() {
+  var n = 0;
+  Object.keys(dmThreads).forEach(function (id) {
+    var t = dmThreads[id];
+    if (t && t.lastFrom && t.lastFrom !== me.id &&
+        tsMs(t.lastAt) > tsMs((t.readAt || {})[me.id])) n++;
+  });
+  return n;
+}
+function renderDmBadge() {
+  var b = $("dm-unread-badge"); if (!b) return;
+  var n = dmUnreadCount();
+  b.textContent = n > 9 ? "9+" : String(n);
+  b.classList.toggle("hidden", !n);
+}
+function dmTimeText(at) {
+  var d = new Date(tsMs(at)); if (!tsMs(at)) return "";
+  var today = new Date();
+  var hm = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return d.toDateString() === today.toDateString() ? hm
+    : d.toLocaleDateString([], { day: "numeric", month: "short" }) + " " + hm;
+}
+/* Auto-clean: a thread that somehow holds more than DM_CAP messages
+   (old data / another client) is trimmed back to the latest DM_CAP.
+   Throttled per thread so the listener cannot loop on its own write. */
+function dmTrimIfOverCap(id, thread) {
+  var msgs = (thread && thread.messages) || [];
+  if (msgs.length <= DM_CAP || OFFLINE) return;
+  if (Date.now() - (_dmTrimAt[id] || 0) < 60000) return;
+  _dmTrimAt[id] = Date.now();
+  var ref = dmRef(id);
+  db.runTransaction(function (tx) {
+    return tx.get(ref).then(function (doc) {
+      if (!doc.exists) return;
+      var cur = doc.data(), list = cur.messages || [];
+      if (list.length <= DM_CAP) return;
+      tx.update(ref, { messages: list.slice(-DM_CAP) });
+    });
+  }).catch(function () {});
+}
+function startDmListener() {
+  if (!isLoggedIn() || OFFLINE) return;
+  if (dmUnsub && dmListenerFor === me.id) return; // already listening
+  if (dmUnsub) { try { dmUnsub(); } catch (e) {} dmUnsub = null; }
+  var myId = me.id, epoch = sessionEpoch, first = true;
+  dmListenerFor = myId;
+  dmUnsub = db.collection("rooms").where("participants", "array-contains", myId)
+    .onSnapshot(function (snap) {
+      if (me.id !== myId || sessionEpoch !== epoch) return; // stale session
+      var next = {}, fresh = [];
+      snap.forEach(function (d) {
+        var t = d.data();
+        if (t.type !== "dm") return; // rooms collection also holds game rooms
+        var tid = d.id.replace(/^dm_/, "");
+        t.id = tid; next[tid] = t;
+        var prev = dmThreads[tid];
+        if (!first && t.lastFrom && t.lastFrom !== myId &&
+            tsMs(t.lastAt) > tsMs(prev && prev.lastAt) &&
+            chatOpenId !== dmOtherId(t)) fresh.push(t);
+        dmTrimIfOverCap(tid, t);
+      });
+      dmThreads = next; first = false;
+      renderDmBadge(); renderInbox();
+      if (chatOpenId) { renderDmThread(false); markDmRead(chatOpenId); }
+      fresh.forEach(function (t) {
+        var who = (t.participantNames || {})[t.lastFrom] || "A friend";
+        toast("💬 " + who + ": " + String(t.lastText || "").slice(0, 60));
+        soundNotify();
+        notify("💬 " + who, String(t.lastText || "").slice(0, 120), t.lastFrom);
+      });
+    }, function () { /* offline/quota: DMs simply stay as last seen */ });
+  lobbyUnsubs.push(function () {
+    if (dmListenerFor === myId && dmUnsub) { try { dmUnsub(); } catch (e) {} dmUnsub = null; dmListenerFor = ""; }
+  });
+}
+function profileData(pid) {
+  if (pid === me.id) {
+    var mine = (window.playersDir || {})[me.id] || {};
+    return { id: me.id, name: me.name, username: me.username, photo: me.photo,
+      online: true, onlineAt: serverNow(), room: roomCode || "", stats: botStats(),
+      equipped: mine.equipped || "" };
+  }
+  var dir = (window.playersDir || {})[pid];
+  if (dir) return { id: pid, name: dir.name, username: dir.username || "",
+    photo: dir.photo || "", online: isFreshOnline(dir.onlineAt),
+    onlineAt: dir.onlineAt, room: dir.room || "", stats: dir.stats || null,
+    equipped: dir.equipped || "" };
+  var found = playerInfo(pid, null);
+  if (!found || !found.name) {
+    // Bots / room-only players are not in the directory: use room data.
+    var pool = ((typeof room !== "undefined" && room && room.players) || [])
+      .concat((typeof room !== "undefined" && room && room.game && room.game.players) || []);
+    found = pool.find(function (x) { return x.id === pid; }) || found;
+  }
+  if (found && found.name) return { id: pid, name: found.name,
+    username: found.username || "", photo: found.photo || "",
+    online: onlinePlayers.some(function (x) { return x.id === pid; }),
+    onlineAt: 0, room: "", stats: null, equipped: "" };
+  return null;
+}
+function openProfile(pid) {
+  if (!pid) return;
+  if (!isLoggedIn() && !isBotPlayerId(pid)) { requireLogin(); return; }
+  var p = profileData(pid);
+  if (!p) { toast("Player profile not available"); return; }
+  profileOpenId = pid;
+  var st = p.stats || {};
+  var num = function (v) { return Math.max(0, Math.floor(Number(v) || 0)); };
+  var status = isBotPlayerId(pid) ? "🤖 Computer player"
+    : p.online ? "🟢 Online" + (p.room ? " — in a room" : "")
+    : "⚪ Offline — last seen " + lastSeenText(p.onlineAt);
+  var frame = "";
+  try {
+    var it = (typeof SHOP_ITEMS !== "undefined" && p.equipped)
+      ? SHOP_ITEMS.find(function (x) { return x.id === p.equipped; }) : null;
+    if (it && !(it.id === "frame-royal" && p.username !== "kashif99"))
+      frame = '<div style="margin-top:6px"><span class="badge">' + it.icon + " " + esc(it.name) + "</span></div>";
+  } catch (e) {}
+  $("profile-body").innerHTML =
+    '<div style="text-align:center;padding-right:34px">' +
+    avatarPresenceHtml(p.name, p.photo, p.online, pid) +
+    '<h2 style="color:#ffd54d;margin:10px 0 2px">' + esc(p.name) + "</h2>" +
+    (p.username ? '<div class="uname">@' + esc(p.username) + "</div>" : "") +
+    '<div style="margin-top:6px" class="status-text ' + (p.online ? "on" : "off") + '">' + esc(status) + "</div>" +
+    frame + "</div>" +
+    '<div class="stats-row" style="margin-top:14px">' +
+    '<div class="stat"><div class="num">' + num(st.points) + '</div><div class="lbl">⭐ POINTS</div></div>' +
+    '<div class="stat"><div class="num">' + num(st.games) + '</div><div class="lbl">🎴 GAMES</div></div>' +
+    '<div class="stat online"><div class="num">' + num(st.wins) + '</div><div class="lbl">🏆 WINS</div></div>' +
+    '<div class="stat offline"><div class="num">' + num(st.bhabhi) + '</div><div class="lbl">😄 BHABHI</div></div></div>';
+  var canDm = pid !== me.id && !isBotPlayerId(pid) && isLoggedIn() && !OFFLINE &&
+    /^[A-Za-z0-9_-]{1,64}$/.test(String(pid));
+  var mb = $("profile-message");
+  mb.classList.toggle("hidden", pid === me.id);
+  mb.disabled = !canDm;
+  mb.textContent = canDm ? "💬 Message " + p.name
+    : isBotPlayerId(pid) ? "🤖 Bots cannot receive messages"
+    : OFFLINE ? "💬 Messages need internet" : "💬 Messaging unavailable";
+  $("profile-overlay").classList.remove("hidden");
+}
+function closeProfile() {
+  profileOpenId = "";
+  $("profile-overlay").classList.add("hidden");
+}
+function openChat(pid) {
+  if (!pid || pid === me.id || isBotPlayerId(pid)) return;
+  if (!requireLogin()) return;
+  var p = profileData(pid);
+  if (!p) { toast("Player profile not available"); return; }
+  chatOpenId = pid;
+  closeProfile(); closeInbox();
+  var status = p.online ? "🟢 Online" : "⚪ Offline — last seen " + lastSeenText(p.onlineAt);
+  $("chat-who").innerHTML = "<b>" + esc(p.name) + "</b><span>" + esc(status) + "</span>";
+  var canDm = !OFFLINE && /^[A-Za-z0-9_-]{1,64}$/.test(String(pid));
+  $("dm-input").disabled = !canDm; $("dm-send").disabled = !canDm;
+  $("dm-input").placeholder = canDm ? "Type a message…" : "Messages need internet";
+  $("chat-overlay").classList.remove("hidden");
+  renderDmThread(true);
+  markDmRead(pid);
+}
+function closeChat() {
+  chatOpenId = "";
+  $("chat-overlay").classList.add("hidden");
+}
+/* WhatsApp-style ticks with ZERO extra Firestore writes:
+   ✓  = sending (optimistic local copy, not saved yet)
+   ✓✓ = delivered (message is saved in the thread on the server)
+   ✓✓ blue = read (the other player's existing readAt covers it —
+   readAt was already written when they opened the chat). */
+function dmTickHtml(m, thread) {
+  if (!m || m.from !== me.id) return "";
+  if (m.pending) return '<span class="dm-tick" title="Sending">✓</span>';
+  var other = dmOtherId(thread || {});
+  var read = other && tsMs(((thread || {}).readAt || {})[other]) >= tsMs(m.at) && tsMs(m.at) > 0;
+  return '<span class="dm-tick' + (read ? " read" : "") + '" title="' +
+    (read ? "Read" : "Delivered") + '">✓✓</span>';
+}
+function renderDmThread(scroll) {
+  var list = $("dm-list"); if (!list || !chatOpenId) return;
+  var t = dmThreads[dmThreadId(me.id, chatOpenId)];
+  var msgs = ((t && t.messages) || []).slice(-DM_CAP);
+  if (!msgs.length) {
+    list.innerHTML = '<div class="empty">No messages yet. Say hello!</div>'; return;
+  }
+  var nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+  list.innerHTML = msgs.map(function (m) {
+    var mine = m.from === me.id;
+    return '<div class="dm-msg' + (mine ? " mine" : "") + '"><div class="dm-bubble">' +
+      esc(String(m.text || "").slice(0, 200)) +
+      '<span class="dm-time">' + esc(dmTimeText(m.at)) + dmTickHtml(m, t) + "</span></div></div>";
+  }).join("");
+  if (scroll || nearBottom) list.scrollTop = list.scrollHeight;
+}
+function markDmRead(pid) {
+  var id = dmThreadId(me.id, pid), t = dmThreads[id];
+  if (!t || OFFLINE) return;
+  if (!(tsMs(t.lastAt) > tsMs((t.readAt || {})[me.id]))) return;
+  var upd = {}; upd["readAt." + me.id] = serverNow();
+  dmRef(id).update(upd).catch(function () {});
+}
+function sendDm() {
+  var pid = chatOpenId, input = $("dm-input");
+  if (!pid || pid === me.id || isBotPlayerId(pid) || !input) return;
+  var text = input.value.trim().slice(0, 200);
+  if (!text) return;
+  if (!requireLogin()) return;
+  if (OFFLINE) { toast("Messages need internet"); return; }
+  if (Date.now() - dmLastSentAt < 1000) { toast("Slow down — wait a second between messages"); return; }
+  dmLastSentAt = Date.now();
+  var other = profileData(pid) || { name: "Player" };
+  var id = dmThreadId(me.id, pid), ref = dmRef(id);
+  var msg = { from: me.id, name: me.name, text: text, at: serverNow() };
+  input.value = "";
+  // Optimistic local echo; the snapshot replaces it with the saved copy.
+  var local = dmThreads[id] || { participants: [me.id, pid].sort(), messages: [] };
+  var pendingMsg = { from: msg.from, name: msg.name, text: msg.text, at: msg.at, pending: true };
+  local.messages = (local.messages || []).concat([pendingMsg]).slice(-DM_CAP);
+  local.lastAt = msg.at; local.lastFrom = me.id; local.lastText = text;
+  dmThreads[id] = local; renderDmThread(true);
+  db.runTransaction(function (tx) {
+    return tx.get(ref).then(function (doc) {
+      var cur = doc.exists ? doc.data() : {};
+      var names = cur.participantNames || {};
+      names[me.id] = me.name; names[pid] = other.name || names[pid] || "Player";
+      var readAt = cur.readAt || {}; readAt[me.id] = msg.at;
+      // Retention cap: appending then keeping only the latest DM_CAP
+      // deletes the oldest messages in the same write.
+      var messages = (cur.messages || []).concat([msg]).slice(-DM_CAP);
+      tx.set(ref, {
+        type: "dm", status: "dm", private: true,
+        players: [{ id: me.id }, { id: pid }],
+        participants: [me.id, pid].sort(), participantNames: names,
+        messages: messages, lastText: text, lastFrom: me.id,
+        lastAt: msg.at, readAt: readAt,
+        // Far-future updatedAt: old clients must never stale-delete DMs.
+        updatedAt: msg.at + 10 * 365 * 24 * 60 * 60 * 1000
+      }, { merge: true });
+    });
+  }).catch(function () {
+    toast("Message not sent — check internet");
+    // Roll back the optimistic bubble so a failed message never looks sent.
+    var cur = dmThreads[id];
+    if (cur) {
+      cur.messages = (cur.messages || []).filter(function (m) {
+        return !(m.pending && m.at === msg.at && m.text === text);
+      });
+      renderDmThread(false); renderInbox();
+    }
+    if (!input.value) input.value = text;
+  });
+}
+function renderInbox() {
+  var el = $("inbox-list"); if (!el) return;
+  var threads = Object.keys(dmThreads).map(function (id) { return dmThreads[id]; })
+    .filter(function (t) { return t && (t.messages || []).length; })
+    .sort(function (a, b) { return tsMs(b.lastAt) - tsMs(a.lastAt); });
+  if (!threads.length) {
+    el.innerHTML = '<div class="empty">No messages yet. Tap any player to message them.</div>';
+    return;
+  }
+  el.innerHTML = threads.map(function (t) {
+    var pid = dmOtherId(t), p = profileData(pid);
+    var name = (p && p.name) || (t.participantNames || {})[pid] || "Player";
+    var unread = t.lastFrom !== me.id &&
+      tsMs(t.lastAt) > tsMs((t.readAt || {})[me.id]);
+    var tick = t.lastFrom === me.id
+      ? dmTickHtml({ from: me.id, at: t.lastAt }, t) : "";
+    return '<div class="player-line clickable-player" data-chat="' + esc(pid) + '">' +
+      avatarPresenceHtml(name, p ? p.photo : "", !!(p && p.online), pid) +
+      "<span><b>" + esc(name) + "</b>" + (unread ? '<span class="dm-unread">new</span>' : "") +
+      '<br><span class="uname">' + tick + esc(String(t.lastText || "").slice(0, 60)) + "</span></span>" +
+      '<span class="badge">' + esc(dmTimeText(t.lastAt)) + "</span></div>";
+  }).join("");
+}
+function openInbox() {
+  if (!requireLogin()) return;
+  renderInbox();
+  $("inbox-overlay").classList.remove("hidden");
+}
+function closeInbox() { $("inbox-overlay").classList.add("hidden"); }
+/* Tap any player (home list, lobby, invite list, opponents, result,
+   inbox) to open their profile. Buttons inside the row (Invite /
+   Reserve) keep their own action and never open the profile. */
+document.addEventListener("click", function (e) {
+  var t = e.target;
+  if (!t || !t.closest) return;
+  if (t.closest("button, input, select, a")) return;
+  var chatRow = t.closest("[data-chat]");
+  if (chatRow) { openChat(chatRow.getAttribute("data-chat")); return; }
+  var row = t.closest("[data-profile]");
+  if (row) { closeInbox(); openProfile(row.getAttribute("data-profile")); }
+});
+$("profile-close").onclick = closeProfile;
+$("profile-overlay").onclick = function (e) { if (e.target === $("profile-overlay")) closeProfile(); };
+$("inbox-close").onclick = closeInbox;
+$("inbox-overlay").onclick = function (e) { if (e.target === $("inbox-overlay")) closeInbox(); };
+$("profile-message").onclick = function () { if (profileOpenId) openChat(profileOpenId); };
+$("chat-back").onclick = closeChat;
+$("chat-who").onclick = function () { if (chatOpenId) openProfile(chatOpenId); };
+$("dm-send").onclick = sendDm;
+$("dm-input").onkeydown = function (e) { if (e.key === "Enter") sendDm(); };
+

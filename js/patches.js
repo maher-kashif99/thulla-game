@@ -1,0 +1,131 @@
+/* Runtime patches — split from index.html v12.9. Load order matters: see index.html. */
+"use strict";
+(function () {
+  var meta = document.querySelector('meta[name="viewport"]');
+  if (meta) meta.content = "width=device-width, initial-scale=1, viewport-fit=cover";
+
+  /* 1. playersDir was never defined: player list, invites and voice crashed */
+  window.playersDir = window.playersDir || {};
+  var sig = "", oldApply = applyPlayers;
+  applyPlayers = function (snap) {
+    var dir = {}, parts = [];
+    snap.forEach(function (d) {
+      var p = d.data();
+      if (!p.name || !p.username) return;
+      var cappedAt = cappedOnlineAt(d.id, p.onlineAt);
+      var fresh = isFreshOnline(cappedAt);
+      dir[d.id] = Object.assign({}, p, {
+        onlineAt: cappedAt,
+        room: fresh ? (p.room || "") : "",
+        voice: fresh ? (p.voice || "") : ""
+      });
+      parts.push([d.id, p.name, p.username || "", fresh ? 1 : 0, dir[d.id].room, dir[d.id].voice,
+        JSON.stringify(p.reserveIgnoreUntil || {}), JSON.stringify(p.reserveIgnoredBy || {}),
+        (p.photo || "").length, (p.photo || "").slice(-24), p.equipped || ""].join());
+    });
+    window.playersDir = dir;
+    var next = parts.sort().join("|");
+    if (next !== sig) { sig = next; lastOnlineKey = ""; }
+    oldApply(snap);
+  };
+
+  /* 2. Live games list had no place on screen */
+  var box = document.createElement("div");
+  box.className = "card-box";
+  box.innerHTML = '<h2>👀 Live games</h2><div id="live-games-list" class="scroll-list"></div>';
+  $("create-room").closest(".card-box").after(box);
+  renderLiveGames();
+
+  /* 4. Starting a bot game while in an online room mixed the two games */
+  var oldBots = startBotGame;
+  startBotGame = function () {
+    if (roomCode && !botMode && !spectating && room && room.status === "playing" &&
+        !window._botsConfirmed &&
+        !confirm("You are in a playing game. Leave it and play with bots?")) return;
+    window._botsConfirmed = false;
+    if (roomCode && !botMode) leaveRoom(true);
+    clearTimeout(botTimer);
+    oldBots();
+  };
+  $("start-bots").onclick = startBotGame;
+
+  /* 5. Bot chat reply crashed if you left quickly */
+  var oldChat = sendChat;
+  sendChat = function (where) {
+    if (!botMode) { oldChat(where); return; }
+    var input0 = $("chat-input-" + where);
+  if (!input0 || !input0.value.trim()) return; // empty Send must not arm the rate limit
+  if (Date.now() - lastChatSentAt < 1000) { toast("Slow down — wait a second between messages"); return; }
+    lastChatSentAt = Date.now();
+    var input = $("chat-input-" + where), text = input.value.trim().slice(0, 200), here = room;
+    if (!text || !here) return;
+    input.value = "";
+    function add(from, name, t) {
+      if (room !== here) return;
+      here.chat = (here.chat || []).concat([{ from: from, name: name, text: t, at: Date.now() }]).slice(-30);
+      renderChat();
+    }
+    add(me.id, me.name || "You", text);
+    setTimeout(function () { add("bot1", BOT_NAMES[0], "Nice move! 😄"); }, 1200);
+  };
+
+  /* 6. A wrong clock on another phone could lock your cards for a long time */
+  var oldSounds = gameSounds;
+  gameSounds = function (game) {
+    oldSounds(game && Object.assign({}, game, { thullaAt: Date.now() }));
+  };
+
+  /* 7. Away removal backup if the player chosen to run it was also offline */
+  setInterval(function () {
+    if (botMode || spectating || !room || room.status !== "playing" || !turnWatch.since) return;
+    var g = room.game, tp = g.players[g.turn];
+    if (turnWatch.key !== roomCode + ":" + g.version + ":" + g.turn || tp.id === me.id) return;
+    var rank = g.players.findIndex(function (p) { return p.id === me.id; });
+    if (rank < 0 || Date.now() < thullaLockUntil || Date.now() - turnWatch.since < 45000 + rank * 5000) return;
+    turnWatch = { key: "", since: 0 };
+    toast("🚪 " + tp.name + " was away — removed, game continues");
+    removePlayerFromRoom(roomCode, tp.id, g.version);
+  }, 1000);
+
+  /* 8. Settings during a game got overwritten by the next move */
+  var oldSettings = $("open-settings").onclick;
+  $("open-settings").onclick = function () {
+    if (roomCode) { toast("Leave the room first to change settings"); return; }
+    oldSettings();
+  };
+  $("menu-password").onclick = function () {
+    openDrawer(false); $("open-settings").click();
+    if (!roomCode && isLoggedIn()) setTimeout(function () { $("settings-current-pin").focus(); }, 150);
+  };
+  $("menu-home").onclick = function () {
+    openDrawer(false);
+    if (!isLoggedIn()) { show("setup"); return; }
+    if (roomCode) toast("Use the Leave button to exit the room"); else show("home");
+  };
+
+  /* 9. Logged-out user stayed online and old listeners kept running */
+  var oldLogout = $("menu-logout").onclick;
+  $("menu-logout").onclick = function () {
+    // Confirm BEFORE tearing down listeners: cancelling must change nothing.
+    if (!botMode && roomCode && room && room.status === "playing" && !spectating &&
+        !confirm("You are in a playing game. Log out and leave the game?")) { openDrawer(false); return; }
+    var id = me.id, epochBefore = sessionEpoch;
+    lobbyUnsubs.forEach(function (u) { u(); }); lobbyUnsubs = [];
+    oldLogout();
+    if (sessionEpoch !== epochBefore && me.id !== id)
+      db.collection("players").doc(id).set({ onlineAt: 0, room: "", voice: "" }, { merge: true }).catch(function () {});
+  };
+
+  /* 10. Card size was saved but never restored */
+  var size = localStorage.getItem("thulla-card-size");
+  if (size === "s" || size === "l") document.body.classList.add("card-size-" + size);
+
+  /* 11. Long messages vanished too fast and toasts cut each other off */
+  var timer;
+  toast = function (msg) {
+    var t = $("toast"); t.textContent = msg; t.classList.add("show");
+    clearTimeout(timer);
+    timer = setTimeout(function () { t.classList.remove("show"); }, Math.max(2600, msg.length * 60));
+  };
+})();
+
