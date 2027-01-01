@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="12.3";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="12.4";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -87,12 +87,16 @@
     100% { transform:scale(1) translateY(0); opacity:1; } }
   .pcard { width:56px; height:80px; background:#fff; border-radius:10px; color:#111; position:relative; overflow:hidden;
     font-weight:800; font-size:17px; box-shadow:0 3px 8px rgba(0,0,0,.45); margin:0 auto 3px; border:1px solid #d1d5db; }
-  .pcard .corner{position:absolute;left:4px;top:3px;line-height:.95;text-align:center;font-size:15px;font-weight:900}
-  .pcard .corner small{display:block;font-size:13px}
-  .pcard .corner.br{left:auto;top:auto;right:4px;bottom:3px;transform:rotate(180deg)}
-  .pcard .center{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:34px;line-height:1}
-  .pcard .pips{position:absolute;inset:14px 12px;display:grid;grid-template-columns:1fr 1fr;align-content:space-between;justify-items:center;font-size:13px;line-height:1}
-  .trick .pcard .center{font-size:36px}
+  .pcard .corner{position:absolute;left:3px;top:2px;line-height:.95;text-align:center;font-size:16px;font-weight:900;min-width:17px;z-index:2}
+  .pcard .corner small{display:block;font-size:13px;line-height:1}
+  .pcard .corner.r10{letter-spacing:-1.5px;font-size:15px}
+  .pcard .corner.br{left:auto;top:auto;right:3px;bottom:2px;transform:rotate(180deg)}
+  .pcard .center{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:40px;line-height:1}
+  .pcard .pips{position:absolute;inset:0;font-size:15px;line-height:1}
+  .pcard .pips span{position:absolute;transform:translate(-50%,-50%)}
+  .pcard .pips.p10{font-size:13px}
+  body.card-size-s .pcard .pips{font-size:12px} body.card-size-s .pcard .center{font-size:32px}
+  body.card-size-l .pcard .pips{font-size:18px} body.card-size-l .pcard .center{font-size:48px}
   .pcard.red { color:#c62828; }
   .pcard.thulla { outline:3px solid #ff5252; }
   .hand-label { font-size:14px; margin:6px 2px; display:flex; justify-content:space-between; }
@@ -123,10 +127,11 @@
   .hand .pcard { flex:none; }
   .pcard.back { background:#0a1633; color:#d4af37; border:3px solid #d4af37; outline:2px solid #0a1633; outline-offset:-7px;
     display:flex; flex-direction:column; align-items:center; justify-content:center; font-family:Georgia,serif; }
-  .pcard.back .crown{font-size:24px;line-height:1} .pcard.back .bname{font-size:11px;letter-spacing:2px;border-bottom:1px solid #d4af37;padding-bottom:2px}
+  .pcard.back .crown{line-height:1;display:flex} .pcard.back .crown svg{width:30px;height:26px}
+  .pcard.back .bname{font-size:11px;font-weight:800;letter-spacing:2px;border-bottom:1px solid #d4af37;padding-bottom:2px;margin-top:3px}
   .trick .pcard { width:56px; height:80px; opacity:1; margin-left:auto; margin-right:auto; }
   .hand .pcard.selected { transform:translateY(-18px) scale(1.1);
-    background:linear-gradient(180deg,#fff59d,#ffe082);
+    background:#fff8e1;
     border:4px solid #ff1744; outline:3px solid #ffd54d; outline-offset:2px;
     box-shadow:0 0 0 3px rgba(255,23,68,.45),0 0 22px rgba(255,213,77,.95),0 16px 26px rgba(0,0,0,.55); }
   body.card-size-s .hand .pcard { width:46px; height:66px; font-size:15px; }
@@ -190,6 +195,15 @@
 .player-line > span { min-width:0; overflow-wrap:anywhere; }
 .opp .nm, .result-line > span { overflow-wrap:anywhere; min-width:0; }
 .result-line { gap:10px; }
+.clickable-player { cursor:pointer; }
+.clickable-player:active { background:rgba(255,213,77,.12); }
+.dm-list { max-height:260px; }
+.dm-msg { display:flex; margin:6px 0; }
+.dm-msg.mine { justify-content:flex-end; }
+.dm-bubble { max-width:82%; padding:8px 11px; border-radius:14px; background:rgba(255,255,255,.12); overflow-wrap:anywhere; }
+.dm-msg.mine .dm-bubble { background:linear-gradient(180deg,#ffd54d,#f0b429); color:#3a2a00; }
+.dm-time { display:block; font-size:10px; opacity:.65; margin-top:2px; }
+.dm-unread { display:inline-flex; min-width:21px; height:21px; padding:0 6px; margin-left:6px; border-radius:999px; background:#ff5252; color:#fff; align-items:center; justify-content:center; font-size:12px; font-weight:900; vertical-align:middle; }
 </style>
 </head>
 <body>
@@ -214,6 +228,29 @@
     <div id="inventory-list"></div>
   </div>
 </div>
+<div id="profile-overlay" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:97;display:flex;align-items:center;justify-content:center;padding:16px">
+  <div class="howto-card" style="background:linear-gradient(160deg,#14532d,#052e16);border:2px solid #ffd54d;border-radius:20px;max-width:440px;width:100%;max-height:90vh;overflow:auto;padding:20px;color:#fff;position:relative;box-shadow:0 18px 50px rgba(0,0,0,.6)">
+    <button id="profile-close" aria-label="Close" style="position:absolute;top:10px;right:10px;width:38px;height:38px;border-radius:50%;padding:0;font-size:18px">✕</button>
+    <div id="profile-body"></div>
+    <div id="dm-box">
+      <h3 style="color:#ffd54d;margin:16px 0 8px" id="dm-title">💬 Message</h3>
+      <div class="chat-box dm-list" id="dm-list"><div class="empty">No messages yet. Say hello!</div></div>
+      <div class="row">
+        <input type="text" id="dm-input" placeholder="Type a message…" maxlength="200" style="flex:3;margin:0">
+        <button class="small" id="dm-send" style="flex:1">Send</button>
+      </div>
+      <div class="empty" style="text-align:left" id="dm-note">Only the latest 500 messages in this conversation are kept — older messages are deleted automatically.</div>
+    </div>
+  </div>
+</div>
+<div id="inbox-overlay" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:97;display:flex;align-items:center;justify-content:center;padding:16px">
+  <div class="howto-card" style="background:linear-gradient(160deg,#14532d,#052e16);border:2px solid #ffd54d;border-radius:20px;max-width:440px;width:100%;max-height:90vh;overflow:auto;padding:20px;color:#fff;position:relative;box-shadow:0 18px 50px rgba(0,0,0,.6)">
+    <button id="inbox-close" aria-label="Close" style="position:absolute;top:10px;right:10px;width:38px;height:38px;border-radius:50%;padding:0;font-size:18px">✕</button>
+    <h2 style="color:#ffd54d;margin:0 40px 12px 0">💬 Messages</h2>
+    <div class="empty" style="text-align:left">Tap a player anywhere in the app to view their profile and send a message.</div>
+    <div id="inbox-list" class="scroll-list"></div>
+  </div>
+</div>
 <div class="drawer-overlay" id="drawer-overlay"></div>
 <aside class="drawer" id="drawer">
   <h2>♠ Thulla Game</h2>
@@ -223,10 +260,11 @@
   <button class="menu-item" id="menu-password">🔑 Change Password</button>
   <button class="menu-item" id="menu-bots">🤖 Play with Bots</button>
   <button class="menu-item" id="menu-shop">🛍️ Shop & Inventory</button>
+  <button class="menu-item" id="menu-messages">💬 Messages<span class="dm-unread hidden" id="dm-unread-badge">0</span></button>
   <button class="menu-item" id="menu-howto">📖 How to Play</button>
   <button class="menu-item" id="menu-get-apk">📥 Get APK File</button>
   <button class="menu-item" id="menu-logout">🚪 Log Out</button>
-  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v12.3</div>
+  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v12.4</div>
 </aside>
 <div class="wrap">
   <h1>♠ Thulla Game</h1>
@@ -457,7 +495,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=12.3"></script>
+<script src="game-engine.js?v=12.4"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -490,7 +528,7 @@ if (OFFLINE) {
 }
 
 var E = window.ThullaEngine;
-/* Bluff + removePlayer live only in game-engine.js (v12.3 dedupe; cache-busted above). */
+/* Bluff + removePlayer live only in game-engine.js (v12.4 dedupe; cache-busted above). */
 var SUIT_GLYPH = { S: "♠", H: "♥", D: "♦", C: "♣" };
 var SUIT_NAME = { S: "Hukam", H: "Paan", D: "Eent", C: "Chirya" };
 
@@ -627,9 +665,30 @@ function show(screen) {
 function cardHtml(card, extraClass) {
   var suit=E.suitOf(card), rank=E.rankOf(card), glyph=SUIT_GLYPH[suit]||"?";
   var red=(suit==="H"||suit==="D")?" red":"";
-  var center = rank==="10" ? '<div class="pips">'+Array(10).fill('<span>'+glyph+'</span>').join("")+'</div>'
-    : '<div class="center">'+glyph+'</div>';
-  return '<div class="pcard'+red+" "+(extraClass||"")+'"><div class="corner">'+esc(rank)+'<small>'+glyph+'</small></div>'+center+'<div class="corner br">'+esc(rank)+'<small>'+glyph+'</small></div></div>';
+  /* Pip layouts per DESIGN_REFERENCE: A/K/Q/J one large centre suit;
+     2-10 full standard pip layout so number cards never look like Aces. */
+  var L=33,R=67,C=50;
+  var PIPS={
+    "2":[[C,20],[C,80]],
+    "3":[[C,20],[C,50],[C,80]],
+    "4":[[L,20],[R,20],[L,80],[R,80]],
+    "5":[[L,20],[R,20],[C,50],[L,80],[R,80]],
+    "6":[[L,20],[R,20],[L,50],[R,50],[L,80],[R,80]],
+    "7":[[L,20],[R,20],[C,35],[L,50],[R,50],[L,80],[R,80]],
+    "8":[[L,20],[R,20],[C,35],[L,50],[R,50],[C,65],[L,80],[R,80]],
+    "9":[[L,18],[R,18],[L,39],[R,39],[C,50],[L,61],[R,61],[L,82],[R,82]],
+    "10":[[L,16],[R,16],[C,27],[L,38],[R,38],[L,62],[R,62],[C,73],[L,84],[R,84]]
+  };
+  var body;
+  if (PIPS[rank]) {
+    body='<div class="pips'+(rank==="10"?" p10":"")+'">'+PIPS[rank].map(function(xy){
+      return '<span style="left:'+xy[0]+'%;top:'+xy[1]+'%">'+glyph+'</span>';
+    }).join("")+'</div>';
+  } else {
+    body='<div class="center">'+glyph+'</div>';
+  }
+  var cornerCls="corner"+(rank==="10"?" r10":"");
+  return '<div class="pcard'+red+" "+(extraClass||"")+'"><div class="'+cornerCls+'">'+esc(rank)+'<small>'+glyph+'</small></div>'+body+'<div class="'+cornerCls+' br">'+esc(rank)+'<small>'+glyph+'</small></div></div>';
 }
 
 /* ---------- server clock ---------- */
@@ -830,6 +889,7 @@ function listenLobbyData() {
     });
     if (changed) { lastOnlineKey = ""; renderOnline(); }
   }, function () {}));
+  startDmListener();
 }
 function showNextInvite() {
   if (currentInvite) return;
@@ -1166,7 +1226,7 @@ function renderOnline() {
         (reservedIds[p.id] || ignoreUntil ? " disabled" : "") + ">" +
         (ignoreUntil ? "Ignored · wait " + ignoreMins + "m" : reservedIds[p.id] ? "Reserved ✓" : "Reserve") + "</button>"
       : "";
-    return '<div class="player-line">' + avatarPresenceHtml(p.name, p.photo, p.online, p.id) +
+    return '<div class="player-line clickable-player" data-profile="' + esc(p.id) + '" title="View profile">' + avatarPresenceHtml(p.name, p.photo, p.online, p.id) +
       "<span>" + esc(p.name) +
       (p.username ? ' <span class="uname">@' + esc(p.username) + "</span>" : "") +
       "<br>" + status + "</span>" + reserveBtn + "</div>";
@@ -1394,14 +1454,14 @@ function renderInviteList() {
     if (p.room && p.room !== roomCode) {
       var ignoreUntil = reserveIgnoreUntil(p.id);
       var rSent = reservedIds[p.id];
-      return '<div class="player-line">' + avatarHtml(p.name, p.photo) + esc(p.name) +
+      return '<div class="player-line clickable-player" data-profile="' + esc(p.id) + '" title="View profile">' + avatarHtml(p.name, p.photo) + esc(p.name) +
         '<span class="badge">in a room</span>' +
         '<button class="small" style="margin-left:auto" data-reserve-invite="' + esc(p.id) + '"' +
         (rSent || ignoreUntil ? " disabled" : "") + ">" +
         (ignoreUntil ? "Ignored" : rSent ? "Reserved ✓" : "Reserve") + "</button></div>";
     }
     var sent = invitedIds[p.id];
-    return '<div class="player-line">' + avatarHtml(p.name, p.photo) + esc(p.name) +
+    return '<div class="player-line clickable-player" data-profile="' + esc(p.id) + '" title="View profile">' + avatarHtml(p.name, p.photo) + esc(p.name) +
       '<button class="small" style="margin-left:auto" data-invite="' + esc(p.id) + '"' +
       (sent ? " disabled" : "") + ">" + (sent ? "Invited ✓" : "Invite") + "</button></div>";
   }).join("");
@@ -1789,7 +1849,7 @@ function playerInfo(pid, fallback) {
 function renderMyProfile() {
   var el = $("my-profile");
   if (!el) return;
-  el.innerHTML = '<div class="player-line">' + avatarPresenceHtml(me.name, me.photo, true, me.id) +
+  el.innerHTML = '<div class="player-line clickable-player" data-profile="' + esc(me.id) + '" title="View profile">' + avatarPresenceHtml(me.name, me.photo, true, me.id) +
     "<span><b>" + esc(me.name) + '</b> <span class="uname">@' + esc(me.username) + "</span>" +
     '<br><span class="status-text on">🟢 Online</span> ' + (function(){ var sh = (typeof shopState === "function") ? shopState() : {}; var it = (typeof SHOP_ITEMS !== "undefined" && sh[sh.equipped]) ? SHOP_ITEMS.find(function(x){ return x.id === sh.equipped; }) : null; return it ? '<span class="badge">' + it.icon + " " + it.name + "</span>" : ""; })() + '</span>' +
     '<span class="badge">your ID</span></div>';
@@ -1896,15 +1956,6 @@ function wireEmojiChat() {
   });
 }
 function playerNoLabel(idx, name) { return "#" + (idx + 1) + " " + name; }
-function nextTurnLabel(game) {
-  if (!game || !game.players || game.status !== "playing") return "";
-  for (var step = 1; step <= game.players.length; step++) {
-    var i = (game.turn + step) % game.players.length;
-    var pl = game.players[i];
-    if (!pl.out && pl.hand && pl.hand.length) return " · Next: #" + (i + 1);
-  }
-  return "";
-}
 function renderRoom() {
   if (!room) return;
   wireEmojiChat(); renderChat();
@@ -1921,7 +1972,7 @@ function renderRoom() {
     $("lobby-players").innerHTML = room.players.map(function (p, pIdx) {
       var info = playerInfo(p.id, p);
       var isOn = p.id === me.id || onlinePlayers.some(function (x) { return x.id === p.id; });
-      return '<div class="player-line">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id, pIdx + 1) +
+      return '<div class="player-line clickable-player" data-profile="' + esc(p.id) + '" title="View profile">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id, pIdx + 1) +
         "<span><b>" + esc(info.name) + "</b>" +
         (info.username ? '<br><span class="uname">@' + esc(info.username) + "</span>" : "") + "</span>" +
         (p.id === room.hostId ? '<span class="badge">host</span>' : "") +
@@ -2244,7 +2295,7 @@ function renderBluff(game) {
     var cls = "opp" + (game.turn === i && game.status === "playing" ? " turn" : "") + (p.out ? " out" : "");
     var info = playerInfo(p.id, p);
     var isOn = onlinePlayers.some(function (x) { return x.id === p.id; });
-    return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id, i + 1) +
+    return '<div class="' + cls + ' clickable-player" data-profile="' + esc(p.id) + '" title="View profile">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id, i + 1) +
        '<div class="nm">' + esc(p.name) + '</div><div class="ct">' + (p.left ? "🚪 Left" : p.out ? "✅ Safe #" + esc(p.finish || "") : esc(p.hand.length) + (p.hand.length === 1 ? " card" : " cards")) + '</div></div>';
   }).join("");
   // Show card codes such as H-10 the way they look on the cards.
@@ -2252,7 +2303,7 @@ function renderBluff(game) {
   var trickEl = $("trick"); trickEl.className = "trick";
   var lp = game.lastPlay, rev = game.revealed;
   var lpName = lp ? ((game.players.find(function (p) { return p.id === lp.pid; }) || {}).name || "") : "";
-  var backs = lp ? Array(Math.min(Number(lp.count) || 0, 4)).fill('<div class="pcard back"><div class="crown">♛</div><div class="bname">THULLA</div></div>').join("") : "";
+  var backs = lp ? Array(Math.min(Number(lp.count) || 0, 4)).fill('<div class="pcard back"><div class="crown"><svg viewBox="0 0 28 24" aria-hidden="true"><path d="M3 19 L5 8 L10 13 L14 4 L18 13 L23 8 L25 19 Z M4 21.5 H24" fill="#d4af37" stroke="#d4af37" stroke-width="1.6"/></svg></div><div class="bname">THULLA</div></div>').join("") : "";
   var shown = rev ? rev.cards.map(function (c) { return cardHtml(c, rev.honest ? "legal" : "thulla"); }).join("") : "";
   trickEl.innerHTML = '<div class="empty">🃏 Bluff pile: <b>' + esc((game.pile || []).length) + ((game.pile || []).length === 1 ? " card</b>" : " cards</b>") +
     (game.claimRank ? "<br>Claimed rank: <b>" + esc(game.claimRank) + "</b>" : "<br>No claim yet") +
@@ -2264,9 +2315,8 @@ function renderBluff(game) {
   var myTurn = game.status === "playing" && game.turn === myIdx && !spectating;
   var turnPlayer = game.players[game.turn];
   setYourPlayerLabel(myIdx);
-  $("turn-banner").textContent = (spectating ? "👀 Watch mode — " : "") +
-    (turnPlayer ? "#" + (game.turn + 1) + " " + turnPlayer.name + "'s turn" + nextTurnLabel(game) : "") +
-    (myTurn ? " ⭐ Your turn — select 1-4 cards, claim, Play / Challenge / Pass" : "");
+  $("turn-banner").textContent = myTurn ? "⭐ Your turn"
+    : turnPlayer ? (spectating ? "👀 " : "▶ ") + turnPlayer.name : "";
   var meP = game.players[myIdx];
   var handKey = meP ? meP.hand.join(",") : "";
   var newBluffGame = bluffSelVer && (game.version - bluffSelVer > 1 || game.version < bluffSelVer);
@@ -2356,7 +2406,7 @@ function renderGame(game) {
     var label = p.left ? "🚪 Left" : p.out ? "✅ Safe" : esc(p.hand.length) + (p.hand.length === 1 ? " card" : " cards");
     var info = playerInfo(p.id, p);
     var isOn = onlinePlayers.some(function (x) { return x.id === p.id; });
-    return '<div class="' + cls + '">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id, i + 1) +
+    return '<div class="' + cls + ' clickable-player" data-profile="' + esc(p.id) + '" title="View profile">' + avatarPresenceHtml(info.name, info.photo, isOn, p.id, i + 1) +
       '<div class="nm">' + esc(p.name) + '</div><div class="ct">' + label + "</div></div>";
   }).join("");
 
@@ -2378,8 +2428,8 @@ function renderGame(game) {
   var myTurn = game.status === "playing" && game.turn === myIdx;
   var turnPlayer = game.players[game.turn];
   setYourPlayerLabel(myIdx);
-  $("turn-banner").textContent = (turnPlayer ? "#" + (game.turn + 1) + " " + turnPlayer.name + "'s turn" + nextTurnLabel(game) : "") +
-    (myTurn ? " ⭐ Your turn — tap a card" : "");
+  $("turn-banner").textContent = myTurn ? "⭐ Your turn"
+    : turnPlayer ? "▶ " + turnPlayer.name : "";
 
   var meP = game.players[myIdx];
   var legal = myTurn ? E.legalCards(game, me.id) : [];
@@ -2402,10 +2452,9 @@ function renderGame(game) {
       soundSwipe(); submitMove(me.id, c);
     };
   }
-  if (meP && meP.out) $("turn-banner").textContent = "✅ You are safe! Watching the game…";
+  if (meP && meP.out) $("turn-banner").textContent = "✅ You are safe";
   if (spectating) {
-    $("turn-banner").textContent = "👀 Watch mode — " +
-      (turnPlayer ? "#" + (game.turn + 1) + " " + turnPlayer.name + "'s turn" + nextTurnLabel(game) : "");
+    $("turn-banner").textContent = turnPlayer ? "👀 " + turnPlayer.name : "";
     ($("hand-count")||{}).textContent = "";
     $("hand").innerHTML = '<div class="empty">You are spectating this game</div>';
   }
@@ -2647,7 +2696,7 @@ function renderResult(game) {
       var quit = !!(p && p.left && !p.finish);
       var medal = last ? "😄" : quit ? "🚪" : (["🥇", "🥈", "🥉"][i] || "✅");
       var label = last ? (p && p.left ? "LEFT — LAST" : "LAST") : quit ? "Left" : (i === 0 ? "BLUFF WINNER 🏆" : "Safe #" + (i + 1));
-      return '<div class="result-line"><span>' + medal + " " + esc(p ? p.name : "") +
+      return '<div class="result-line clickable-player" data-profile="' + esc(pid) + '" title="View profile"><span>' + medal + " " + esc(p ? p.name : "") +
         '</span><span style="color:#ffd54d;font-weight:800">' + label + "</span></div>";
     }).join("");
     recordBotResult(game);
@@ -2659,26 +2708,26 @@ function renderResult(game) {
   var rows = game.finishOrder.map(function (pid, i) {
     var p = game.players.find(function (x) { return x.id === pid; });
     if (pid === game.bhabhi) {
-      return '<div class="result-line"><span>😄 ' + esc(p ? p.name : "") +
+      return '<div class="result-line clickable-player" data-profile="' + esc(pid) + '" title="View profile"><span>😄 ' + esc(p ? p.name : "") +
         '</span><span style="color:#ffd54d;font-weight:800">BHABHI</span></div>';
     }
     if (p && p.left && !p.finish) {
-      return '<div class="result-line"><span>🚪 ' + esc(p.name) + '</span><span>Left</span></div>';
+      return '<div class="result-line clickable-player" data-profile="' + esc(pid) + '" title="View profile"><span>🚪 ' + esc(p.name) + '</span><span>Left</span></div>';
     }
     var medal = ["🥇", "🥈", "🥉"][i] || "✅";
-    return '<div class="result-line"><span>' + medal + " " + esc(p ? p.name : "") +
+    return '<div class="result-line clickable-player" data-profile="' + esc(pid) + '" title="View profile"><span>' + medal + " " + esc(p ? p.name : "") +
       '</span><span>Safe</span></div>';
   });
   if (game.finishOrder.indexOf(game.bhabhi) === -1) {
     var b = game.players.find(function (p) { return p.id === game.bhabhi; });
     var bLeft = b && b.left;
-    rows.push('<div class="result-line"><span>' + (bLeft ? "🚪 " : "😄 ") + esc(b ? b.name : "") +
+    rows.push('<div class="result-line clickable-player" data-profile="' + esc(game.bhabhi) + '" title="View profile"><span>' + (bLeft ? "🚪 " : "😄 ") + esc(b ? b.name : "") +
       '</span><span style="color:#ffd54d;font-weight:800">' + (bLeft ? "LEFT — LAST" : "BHABHI") + '</span></div>');
   }
   (game.leftOrder || []).slice().reverse().forEach(function (pid) {
     if (pid === game.bhabhi || game.finishOrder.indexOf(pid) !== -1) return;
     var lp = game.players.find(function (p) { return p.id === pid; });
-    if (lp && !lp.finish) rows.push('<div class="result-line"><span>🚪 ' + esc(lp.name) + '</span><span>Left</span></div>');
+    if (lp && !lp.finish) rows.push('<div class="result-line clickable-player" data-profile="' + esc(pid) + '" title="View profile"><span>🚪 ' + esc(lp.name) + '</span><span>Left</span></div>');
   });
   $("result-list").innerHTML = rows.join("");
   recordBotResult(game);
@@ -2687,6 +2736,281 @@ function renderResult(game) {
   $("result-wait").classList.toggle("hidden", !spectating && isHost());
 }
 
+
+/* ---------- player profile + direct messages (v12.4) ---------- */
+/* One Firestore doc per pair: dms/{idA__idB} with a messages array.
+   Retention: only the latest DM_CAP (500) messages are kept. Every send
+   trims the array inside the same transaction, and the inbox listener
+   auto-cleans any older over-cap thread it sees, so storage can never
+   grow past the cap. Text is capped at 200 chars like room chat. */
+var DM_CAP = 500;
+var dmThreads = {};        // threadId -> thread data
+var dmUnsub = null, dmListenerFor = "";
+var profileOpenId = "";    // player whose profile modal is open
+var dmLastSentAt = 0;
+var _dmTrimAt = {};
+function dmThreadId(a, b) { return [String(a), String(b)].sort().join("__"); }
+function isBotPlayerId(pid) { return /^bot[1-9]$/.test(String(pid || "")); }
+function dmOtherId(thread) {
+  var ps = (thread && thread.participants) || [];
+  return ps[0] === me.id ? (ps[1] || "") : (ps[0] || "");
+}
+function dmUnreadCount() {
+  var n = 0;
+  Object.keys(dmThreads).forEach(function (id) {
+    var t = dmThreads[id];
+    if (t && t.lastFrom && t.lastFrom !== me.id &&
+        tsMs(t.lastAt) > tsMs((t.readAt || {})[me.id])) n++;
+  });
+  return n;
+}
+function renderDmBadge() {
+  var b = $("dm-unread-badge"); if (!b) return;
+  var n = dmUnreadCount();
+  b.textContent = n > 9 ? "9+" : String(n);
+  b.classList.toggle("hidden", !n);
+}
+function dmTimeText(at) {
+  var d = new Date(tsMs(at)); if (!tsMs(at)) return "";
+  var today = new Date();
+  var hm = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return d.toDateString() === today.toDateString() ? hm
+    : d.toLocaleDateString([], { day: "numeric", month: "short" }) + " " + hm;
+}
+/* Auto-clean: a thread that somehow holds more than DM_CAP messages
+   (old data / another client) is trimmed back to the latest DM_CAP.
+   Throttled per thread so the listener cannot loop on its own write. */
+function dmTrimIfOverCap(id, thread) {
+  var msgs = (thread && thread.messages) || [];
+  if (msgs.length <= DM_CAP || OFFLINE) return;
+  if (Date.now() - (_dmTrimAt[id] || 0) < 60000) return;
+  _dmTrimAt[id] = Date.now();
+  var ref = db.collection("dms").doc(id);
+  db.runTransaction(function (tx) {
+    return tx.get(ref).then(function (doc) {
+      if (!doc.exists) return;
+      var cur = doc.data(), list = cur.messages || [];
+      if (list.length <= DM_CAP) return;
+      tx.update(ref, { messages: list.slice(-DM_CAP) });
+    });
+  }).catch(function () {});
+}
+function startDmListener() {
+  if (!isLoggedIn() || OFFLINE) return;
+  if (dmUnsub && dmListenerFor === me.id) return; // already listening
+  if (dmUnsub) { try { dmUnsub(); } catch (e) {} dmUnsub = null; }
+  var myId = me.id, epoch = sessionEpoch, first = true;
+  dmListenerFor = myId;
+  dmUnsub = db.collection("dms").where("participants", "array-contains", myId)
+    .onSnapshot(function (snap) {
+      if (me.id !== myId || sessionEpoch !== epoch) return; // stale session
+      var next = {}, fresh = [];
+      snap.forEach(function (d) {
+        var t = d.data(); t.id = d.id; next[d.id] = t;
+        var prev = dmThreads[d.id];
+        if (!first && t.lastFrom && t.lastFrom !== myId &&
+            tsMs(t.lastAt) > tsMs(prev && prev.lastAt) &&
+            profileOpenId !== dmOtherId(t)) fresh.push(t);
+        dmTrimIfOverCap(d.id, t);
+      });
+      dmThreads = next; first = false;
+      renderDmBadge(); renderInbox();
+      if (profileOpenId) renderDmThread(false);
+      fresh.forEach(function (t) {
+        var who = (t.participantNames || {})[t.lastFrom] || "A friend";
+        toast("💬 " + who + ": " + String(t.lastText || "").slice(0, 60));
+        notify("Thulla Game", who + " sent you a message 💬");
+      });
+    }, function () { /* offline/quota: DMs simply stay as last seen */ });
+  lobbyUnsubs.push(function () {
+    if (dmListenerFor === myId && dmUnsub) { try { dmUnsub(); } catch (e) {} dmUnsub = null; dmListenerFor = ""; }
+  });
+}
+function profileData(pid) {
+  if (pid === me.id) {
+    var mine = (window.playersDir || {})[me.id] || {};
+    return { id: me.id, name: me.name, username: me.username, photo: me.photo,
+      online: true, onlineAt: serverNow(), room: roomCode || "", stats: botStats(),
+      equipped: mine.equipped || "" };
+  }
+  var dir = (window.playersDir || {})[pid];
+  if (dir) return { id: pid, name: dir.name, username: dir.username || "",
+    photo: dir.photo || "", online: isFreshOnline(dir.onlineAt),
+    onlineAt: dir.onlineAt, room: dir.room || "", stats: dir.stats || null,
+    equipped: dir.equipped || "" };
+  var found = playerInfo(pid, null);
+  if (!found || !found.name) {
+    // Bots / room-only players are not in the directory: use room data.
+    var pool = ((typeof room !== "undefined" && room && room.players) || [])
+      .concat((typeof room !== "undefined" && room && room.game && room.game.players) || []);
+    found = pool.find(function (x) { return x.id === pid; }) || found;
+  }
+  if (found && found.name) return { id: pid, name: found.name,
+    username: found.username || "", photo: found.photo || "",
+    online: onlinePlayers.some(function (x) { return x.id === pid; }),
+    onlineAt: 0, room: "", stats: null, equipped: "" };
+  return null;
+}
+function openProfile(pid) {
+  if (!pid) return;
+  if (!isLoggedIn() && !isBotPlayerId(pid)) { requireLogin(); return; }
+  var p = profileData(pid);
+  if (!p) { toast("Player profile not available"); return; }
+  profileOpenId = pid;
+  var st = p.stats || {};
+  var num = function (v) { return Math.max(0, Math.floor(Number(v) || 0)); };
+  var status = isBotPlayerId(pid) ? "🤖 Computer player"
+    : p.online ? "🟢 Online" + (p.room ? " — in a room" : "")
+    : "⚪ Offline — last seen " + lastSeenText(p.onlineAt);
+  var frame = "";
+  try {
+    var it = (typeof SHOP_ITEMS !== "undefined" && p.equipped)
+      ? SHOP_ITEMS.find(function (x) { return x.id === p.equipped; }) : null;
+    if (it && !(it.id === "frame-royal" && p.username !== "kashif99"))
+      frame = '<div style="margin-top:6px"><span class="badge">' + it.icon + " " + esc(it.name) + "</span></div>";
+  } catch (e) {}
+  $("profile-body").innerHTML =
+    '<div style="text-align:center;padding-right:34px">' +
+    avatarPresenceHtml(p.name, p.photo, p.online, pid) +
+    '<h2 style="color:#ffd54d;margin:10px 0 2px">' + esc(p.name) + "</h2>" +
+    (p.username ? '<div class="uname">@' + esc(p.username) + "</div>" : "") +
+    '<div style="margin-top:6px" class="status-text ' + (p.online ? "on" : "off") + '">' + esc(status) + "</div>" +
+    frame + "</div>" +
+    '<div class="stats-row" style="margin-top:14px">' +
+    '<div class="stat"><div class="num">' + num(st.points) + '</div><div class="lbl">⭐ POINTS</div></div>' +
+    '<div class="stat"><div class="num">' + num(st.games) + '</div><div class="lbl">🎴 GAMES</div></div>' +
+    '<div class="stat online"><div class="num">' + num(st.wins) + '</div><div class="lbl">🏆 WINS</div></div>' +
+    '<div class="stat offline"><div class="num">' + num(st.bhabhi) + '</div><div class="lbl">😄 BHABHI</div></div></div>';
+  var canDm = pid !== me.id && !isBotPlayerId(pid) && isLoggedIn() && !OFFLINE &&
+    /^[A-Za-z0-9_-]{1,64}$/.test(String(pid));
+  $("dm-box").classList.toggle("hidden", pid === me.id);
+  $("dm-title").textContent = "💬 Message " + p.name;
+  $("dm-input").disabled = !canDm; $("dm-send").disabled = !canDm;
+  $("dm-input").placeholder = canDm ? "Type a message…"
+    : isBotPlayerId(pid) ? "Bots cannot receive messages"
+    : OFFLINE ? "Messages need internet" : "Messaging unavailable";
+  $("profile-overlay").classList.remove("hidden");
+  renderDmThread(true);
+  if (canDm) markDmRead(pid);
+}
+function closeProfile() {
+  profileOpenId = "";
+  $("profile-overlay").classList.add("hidden");
+}
+function renderDmThread(scroll) {
+  var list = $("dm-list"); if (!list || !profileOpenId) return;
+  if (isBotPlayerId(profileOpenId) || profileOpenId === me.id) {
+    list.innerHTML = '<div class="empty">No messages here.</div>'; return;
+  }
+  var t = dmThreads[dmThreadId(me.id, profileOpenId)];
+  var msgs = ((t && t.messages) || []).slice(-DM_CAP);
+  if (!msgs.length) {
+    list.innerHTML = '<div class="empty">No messages yet. Say hello!</div>'; return;
+  }
+  var nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+  list.innerHTML = msgs.map(function (m) {
+    var mine = m.from === me.id;
+    return '<div class="dm-msg' + (mine ? " mine" : "") + '"><div class="dm-bubble">' +
+      esc(String(m.text || "").slice(0, 200)) +
+      '<span class="dm-time">' + esc(dmTimeText(m.at)) + "</span></div></div>";
+  }).join("");
+  if (scroll || nearBottom) list.scrollTop = list.scrollHeight;
+}
+function markDmRead(pid) {
+  var id = dmThreadId(me.id, pid), t = dmThreads[id];
+  if (!t || OFFLINE) return;
+  if (!(tsMs(t.lastAt) > tsMs((t.readAt || {})[me.id]))) return;
+  var upd = {}; upd["readAt." + me.id] = serverNow();
+  db.collection("dms").doc(id).update(upd).catch(function () {});
+}
+function sendDm() {
+  var pid = profileOpenId, input = $("dm-input");
+  if (!pid || pid === me.id || isBotPlayerId(pid) || !input) return;
+  var text = input.value.trim().slice(0, 200);
+  if (!text) return;
+  if (!requireLogin()) return;
+  if (OFFLINE) { toast("Messages need internet"); return; }
+  if (Date.now() - dmLastSentAt < 1000) { toast("Slow down — wait a second between messages"); return; }
+  dmLastSentAt = Date.now();
+  var other = profileData(pid) || { name: "Player" };
+  var id = dmThreadId(me.id, pid), ref = db.collection("dms").doc(id);
+  var msg = { from: me.id, name: me.name, text: text, at: serverNow() };
+  input.value = "";
+  // Optimistic local echo; the snapshot replaces it with the saved copy.
+  var local = dmThreads[id] || { participants: [me.id, pid].sort(), messages: [] };
+  local.messages = (local.messages || []).concat([msg]).slice(-DM_CAP);
+  local.lastAt = msg.at; local.lastFrom = me.id; local.lastText = text;
+  dmThreads[id] = local; renderDmThread(true);
+  db.runTransaction(function (tx) {
+    return tx.get(ref).then(function (doc) {
+      var cur = doc.exists ? doc.data() : {};
+      var names = cur.participantNames || {};
+      names[me.id] = me.name; names[pid] = other.name || names[pid] || "Player";
+      var readAt = cur.readAt || {}; readAt[me.id] = msg.at;
+      // Retention cap: appending then keeping only the latest DM_CAP
+      // deletes the oldest messages in the same write.
+      var messages = (cur.messages || []).concat([msg]).slice(-DM_CAP);
+      tx.set(ref, {
+        participants: [me.id, pid].sort(), participantNames: names,
+        messages: messages, lastText: text, lastFrom: me.id,
+        lastAt: msg.at, readAt: readAt, updatedAt: msg.at
+      }, { merge: true });
+    });
+  }).catch(function () {
+    toast("Message not sent — check internet");
+    if (!input.value) input.value = text;
+  });
+}
+function renderInbox() {
+  var el = $("inbox-list"); if (!el) return;
+  var threads = Object.keys(dmThreads).map(function (id) { return dmThreads[id]; })
+    .filter(function (t) { return t && (t.messages || []).length; })
+    .sort(function (a, b) { return tsMs(b.lastAt) - tsMs(a.lastAt); });
+  if (!threads.length) {
+    el.innerHTML = '<div class="empty">No messages yet. Tap any player to message them.</div>';
+    return;
+  }
+  el.innerHTML = threads.map(function (t) {
+    var pid = dmOtherId(t), p = profileData(pid);
+    var name = (p && p.name) || (t.participantNames || {})[pid] || "Player";
+    var unread = t.lastFrom !== me.id &&
+      tsMs(t.lastAt) > tsMs((t.readAt || {})[me.id]);
+    return '<div class="player-line clickable-player" data-profile="' + esc(pid) + '">' +
+      avatarPresenceHtml(name, p ? p.photo : "", !!(p && p.online), pid) +
+      "<span><b>" + esc(name) + "</b>" + (unread ? '<span class="dm-unread">new</span>' : "") +
+      '<br><span class="uname">' + esc(String(t.lastText || "").slice(0, 60)) + "</span></span>" +
+      '<span class="badge">' + esc(dmTimeText(t.lastAt)) + "</span></div>";
+  }).join("");
+}
+function openInbox() {
+  if (!requireLogin()) return;
+  renderInbox();
+  $("inbox-overlay").classList.remove("hidden");
+}
+function closeInbox() { $("inbox-overlay").classList.add("hidden"); }
+/* Tap any player (home list, lobby, invite list, opponents, result,
+   inbox) to open their profile. Buttons inside the row (Invite /
+   Reserve) keep their own action and never open the profile. */
+document.addEventListener("click", function (e) {
+  var t = e.target;
+  if (!t || !t.closest) return;
+  if (t.closest("button, input, select, a")) return;
+  var row = t.closest("[data-profile]");
+  if (row) { closeInbox(); openProfile(row.getAttribute("data-profile")); }
+});
+$("profile-close").onclick = closeProfile;
+$("profile-overlay").onclick = function (e) { if (e.target === $("profile-overlay")) closeProfile(); };
+$("inbox-close").onclick = closeInbox;
+$("inbox-overlay").onclick = function (e) { if (e.target === $("inbox-overlay")) closeInbox(); };
+$("dm-send").onclick = sendDm;
+$("dm-input").onkeydown = function (e) { if (e.key === "Enter") sendDm(); };
+var _menuMessages = $("menu-messages");
+if (_menuMessages) _menuMessages.onclick = function () { openDrawer(false); openInbox(); };
+document.addEventListener("keydown", function (e) {
+  if (e.key !== "Escape") return;
+  if (!$("profile-overlay").classList.contains("hidden")) closeProfile();
+  else if (!$("inbox-overlay").classList.contains("hidden")) closeInbox();
+});
 
 /* ---------- real-time voice chat (WebRTC, Firestore signaling) ---------- */
 var voiceOn = false, micOn = true, speakerOn = true, localStream = null, voicePeers = {}, voiceSignalUnsub = null;
@@ -3495,6 +3819,7 @@ $("menu-logout").onclick = function () {
   allPlayers = []; onlinePlayers = []; openRooms = []; liveGames = [];
   window.playersDir = {}; playersLoaded = false; lastOnlineKey = "";
   currentInvite = null; window._pendingInvites = {}; $("invite-pop").classList.add("hidden");
+  dmThreads = {}; profileOpenId = ""; closeProfile(); closeInbox(); renderDmBadge();
   clearPasswordFields(); refreshDrawerProfile();
   toast("Logged out");
   show("setup");
@@ -4069,6 +4394,10 @@ else if (me.username) {
 window.thullaBack = function () {
   var gate = document.getElementById("sound-gate");
   if (gate && !gate.classList.contains("hidden")) return true; // consume back behind the gate
+  var prof = document.getElementById("profile-overlay");
+  if (prof && !prof.classList.contains("hidden")) { if (typeof closeProfile === "function") closeProfile(); else prof.classList.add("hidden"); return true; }
+  var inbox = document.getElementById("inbox-overlay");
+  if (inbox && !inbox.classList.contains("hidden")) { if (typeof closeInbox === "function") closeInbox(); else inbox.classList.add("hidden"); return true; }
   var invPop = document.getElementById("invite-pop");
   if (invPop && !invPop.classList.contains("hidden")) { invPop.classList.add("hidden"); if (typeof currentInvite !== "undefined" && currentInvite) { if (typeof window.dismissInviteLocally === "function") window.dismissInviteLocally(currentInvite.id, currentInvite.expiresAt); if (window._pendingInvites) delete window._pendingInvites[currentInvite.id]; currentInvite = null; } if (typeof showNextInvite === "function") showNextInvite(); return true; }
   var howto = document.getElementById("howto-overlay");
