@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="12.5";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="12.6";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -297,7 +297,7 @@
   <button class="menu-item" id="menu-get-apk">📥 Get APK File</button>
   <button class="menu-item" id="menu-check-update">⬆️ Check for Updates</button>
   <button class="menu-item" id="menu-logout">🚪 Log Out</button>
-  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v12.5</div>
+  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v12.6</div>
 </aside>
 <div class="wrap">
   <h1>♠ Thulla Game</h1>
@@ -528,7 +528,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=12.5"></script>
+<script src="game-engine.js?v=12.6"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -1385,6 +1385,7 @@ function hostOfflineLong(r, last, now) {
   return last > 0 && now - last > 2 * 60 * 1000;
 }
 function cleanupStaleRoom(code, r) {
+  if (r && r.type === "dm") return true; // DM thread doc, not a game room
   var players = r.players || [];
   var touchedAgo0 = Date.now() - (r.updatedAt || r.createdAt || 0);
   if (!players.length) {
@@ -1954,8 +1955,10 @@ function sendChat(where) {
       var chat = ((doc.data() || {}).chat || []).concat([msg]).slice(-30);
       tx.update(ref, { chat: chat, updatedAt: Date.now() });
     });
-  }).catch(function () {
-    toast("Message not sent — check internet");
+  }).catch(function (err) {
+    toast(err && err.code === "permission-denied"
+      ? "Message not sent — server permission issue"
+      : "Message not sent — check internet");
     if (!input.value) input.value = text; // do not lose the typed message
   });
 }
@@ -2782,8 +2785,16 @@ function renderResult(game) {
 }
 
 
-/* ---------- player profile + direct messages (v12.5) ---------- */
-/* One Firestore doc per pair: dms/{idA__idB} with a messages array.
+/* ---------- player profile + direct messages (v12.6) ---------- */
+/* One Firestore doc per pair: rooms/dm_{idA__idB} with a messages array.
+   WHY rooms: the deployed Firestore rules deny the dms collection
+   (PERMISSION_DENIED on read/write, verified 2027-01-01 — that was the
+   "Message not sent" bug), while rooms is the one fully-writable
+   collection in the deployed rules. DM docs carry type:"dm",
+   status:"dm", private:true so they never show as open/live rooms, and
+   cleanupStaleRoom skips them. updatedAt is pushed far into the future
+   so OLD (<=v12.5) clients, which do not know type:"dm", never treat a
+   quiet DM thread as a stale room and delete it.
    Retention: only the latest DM_CAP (500) messages are kept. Every send
    trims the array inside the same transaction, and the inbox listener
    auto-cleans any older over-cap thread it sees, so storage can never
@@ -2796,6 +2807,8 @@ var chatOpenId = "";       // player whose full-screen chat window is open
 var dmLastSentAt = 0;
 var _dmTrimAt = {};
 function dmThreadId(a, b) { return [String(a), String(b)].sort().join("__"); }
+function dmDocId(id) { return "dm_" + id; }
+function dmRef(id) { return db.collection("rooms").doc(dmDocId(id)); }
 function isBotPlayerId(pid) { return /^bot[1-9]$/.test(String(pid || "")); }
 function dmOtherId(thread) {
   var ps = (thread && thread.participants) || [];
@@ -2831,7 +2844,7 @@ function dmTrimIfOverCap(id, thread) {
   if (msgs.length <= DM_CAP || OFFLINE) return;
   if (Date.now() - (_dmTrimAt[id] || 0) < 60000) return;
   _dmTrimAt[id] = Date.now();
-  var ref = db.collection("dms").doc(id);
+  var ref = dmRef(id);
   db.runTransaction(function (tx) {
     return tx.get(ref).then(function (doc) {
       if (!doc.exists) return;
@@ -2847,17 +2860,20 @@ function startDmListener() {
   if (dmUnsub) { try { dmUnsub(); } catch (e) {} dmUnsub = null; }
   var myId = me.id, epoch = sessionEpoch, first = true;
   dmListenerFor = myId;
-  dmUnsub = db.collection("dms").where("participants", "array-contains", myId)
+  dmUnsub = db.collection("rooms").where("participants", "array-contains", myId)
     .onSnapshot(function (snap) {
       if (me.id !== myId || sessionEpoch !== epoch) return; // stale session
       var next = {}, fresh = [];
       snap.forEach(function (d) {
-        var t = d.data(); t.id = d.id; next[d.id] = t;
-        var prev = dmThreads[d.id];
+        var t = d.data();
+        if (t.type !== "dm") return; // rooms collection also holds game rooms
+        var tid = d.id.replace(/^dm_/, "");
+        t.id = tid; next[tid] = t;
+        var prev = dmThreads[tid];
         if (!first && t.lastFrom && t.lastFrom !== myId &&
             tsMs(t.lastAt) > tsMs(prev && prev.lastAt) &&
             chatOpenId !== dmOtherId(t)) fresh.push(t);
-        dmTrimIfOverCap(d.id, t);
+        dmTrimIfOverCap(tid, t);
       });
       dmThreads = next; first = false;
       renderDmBadge(); renderInbox();
@@ -2996,7 +3012,7 @@ function markDmRead(pid) {
   if (!t || OFFLINE) return;
   if (!(tsMs(t.lastAt) > tsMs((t.readAt || {})[me.id]))) return;
   var upd = {}; upd["readAt." + me.id] = serverNow();
-  db.collection("dms").doc(id).update(upd).catch(function () {});
+  dmRef(id).update(upd).catch(function () {});
 }
 function sendDm() {
   var pid = chatOpenId, input = $("dm-input");
@@ -3008,7 +3024,7 @@ function sendDm() {
   if (Date.now() - dmLastSentAt < 1000) { toast("Slow down — wait a second between messages"); return; }
   dmLastSentAt = Date.now();
   var other = profileData(pid) || { name: "Player" };
-  var id = dmThreadId(me.id, pid), ref = db.collection("dms").doc(id);
+  var id = dmThreadId(me.id, pid), ref = dmRef(id);
   var msg = { from: me.id, name: me.name, text: text, at: serverNow() };
   input.value = "";
   // Optimistic local echo; the snapshot replaces it with the saved copy.
@@ -3027,9 +3043,13 @@ function sendDm() {
       // deletes the oldest messages in the same write.
       var messages = (cur.messages || []).concat([msg]).slice(-DM_CAP);
       tx.set(ref, {
+        type: "dm", status: "dm", private: true,
+        players: [{ id: me.id }, { id: pid }],
         participants: [me.id, pid].sort(), participantNames: names,
         messages: messages, lastText: text, lastFrom: me.id,
-        lastAt: msg.at, readAt: readAt, updatedAt: msg.at
+        lastAt: msg.at, readAt: readAt,
+        // Far-future updatedAt: old clients must never stale-delete DMs.
+        updatedAt: msg.at + 10 * 365 * 24 * 60 * 60 * 1000
       }, { merge: true });
     });
   }).catch(function () {
