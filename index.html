@@ -9,10 +9,10 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="12.15";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="12.16";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
-<link rel="stylesheet" href="css/style.css?v=12.15">
+<link rel="stylesheet" href="css/style.css?v=12.16">
 </head>
 <body>
 <button class="menu-btn" id="menu-btn" aria-label="Menu">☰</button>
@@ -51,7 +51,7 @@
   <div id="dm-list"><div class="empty">No messages yet. Say hello!</div></div>
   <div class="empty" style="text-align:center;padding:4px 12px" id="dm-note">Only the latest 500 messages in this conversation are kept — older messages are deleted automatically.</div>
   <div class="chat-inputbar">
-    <input type="text" id="dm-input" placeholder="Type a message…" maxlength="200">
+    <input type="text" id="dm-input" placeholder="Type a message…" maxlength="200" enterkeyhint="send" autocomplete="off">
     <button id="dm-send">Send</button>
   </div>
 </div>
@@ -82,7 +82,7 @@
   <button class="menu-item" id="menu-get-apk">📥 Get APK File</button>
   <button class="menu-item" id="menu-check-update">⬆️ Check for Updates</button>
   <button class="menu-item" id="menu-logout">🚪 Log Out</button>
-  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v12.15</div>
+  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v12.16</div>
 </aside>
 <div class="wrap">
   <h1>♠ Thulla Game</h1>
@@ -237,7 +237,7 @@
       <h2>💬 Messages</h2>
       <div class="chat-box" id="chat-list-lobby"><div class="empty">No messages yet</div></div>
       <div class="row">
-        <input type="text" id="chat-input-lobby" placeholder="Type a message…" maxlength="200" style="flex:3;margin:0">
+        <input type="text" id="chat-input-lobby" placeholder="Type a message…" maxlength="200" enterkeyhint="send" autocomplete="off" style="flex:3;margin:0">
         <button class="small" id="chat-send-lobby" style="flex:1">Send</button>
       </div>
     </div>
@@ -286,7 +286,7 @@
       <h2>💬 Messages</h2>
       <div class="chat-box" id="chat-list-game"><div class="empty">No messages yet</div></div>
       <div class="row">
-        <input type="text" id="chat-input-game" placeholder="Type a message…" maxlength="200" style="flex:3;margin:0">
+        <input type="text" id="chat-input-game" placeholder="Type a message…" maxlength="200" enterkeyhint="send" autocomplete="off" style="flex:3;margin:0">
         <button class="small" id="chat-send-game" style="flex:1">Send</button>
       </div>
     </div>
@@ -325,18 +325,28 @@
 </div>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=12.15"></script>
-<script src="js/firebase.js?v=12.15"></script>
-<script src="js/rooms.js?v=12.15"></script>
-<script src="js/sounds.js?v=12.15"></script>
-<script src="js/ui.js?v=12.15"></script>
-<script src="js/bots.js?v=12.15"></script>
-<script src="js/chat.js?v=12.15"></script>
-<script src="js/update.js?v=12.15"></script>
-<script src="js/voice.js?v=12.15"></script>
-<script src="js/wiring.js?v=12.15"></script>
-<script src="js/patches.js?v=12.15"></script>
-<script src="js/ios-gate.js?v=12.15"></script>
-<script src="js/back.js?v=12.15"></script>
+<script src="game-engine.js?v=12.16"></script>
+<script src="js/firebase.js?v=12.16"></script>
+<script src="js/rooms.js?v=12.16"></script>
+<script src="js/sounds.js?v=12.16"></script>
+<script src="js/ui.js?v=12.16"></script>
+<script src="js/bots.js?v=12.16"></script>
+<script src="js/chat.js?v=12.16"></script>
+<script src="js/update.js?v=12.16"></script>
+<script src="js/voice.js?v=12.16"></script>
+<script src="js/wiring.js?v=12.16"></script>
+<script src="js/patches.js?v=12.16"></script>
+<script src="js/ios-gate.js?v=12.16"></script>
+<script src="js/back.js?v=12.16"></script>
+<script>
+/* Service worker (bug 4): network-only, notifications/installability
+   only — it never caches the app shell, so force-update is unaffected.
+   Registration failure (e.g. sw.js not deployed yet) is harmless. */
+if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
+  window.addEventListener("load", function () {
+    navigator.serviceWorker.register("sw.js").catch(function () {});
+  });
+}
+</script>
 </body>
 </html>

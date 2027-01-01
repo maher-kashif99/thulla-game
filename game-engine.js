@@ -48,7 +48,11 @@
     var ps = players.map(function (p) {
       return { id: p.id, name: p.name, hand: [], out: false, finish: 0 };
     });
-    deck.forEach(function (card, i) { ps[i % ps.length].hand.push(card); });
+    // Fair deal: rotate the dealing offset so the extra card(s) when
+    // 52 does not divide evenly do not always go to the first seats.
+    // (Ace-of-Spades leader rule below is unchanged.)
+    var dealOffset = Math.floor((rng || Math.random)() * ps.length) % ps.length;
+    deck.forEach(function (card, i) { ps[(i + dealOffset) % ps.length].hand.push(card); });
     ps.forEach(function (p) { p.hand = sortHand(p.hand); });
     var leader = ps.findIndex(function (p) { return p.hand.indexOf("S-A") !== -1; });
     return {
@@ -204,6 +208,14 @@
 
 
 
+  // Clear a Bluff claim. The pile itself is discarded unless keepPile
+  // (leave handling preserves other players' committed cards).
+  function clearBluffClaim(state, keepPile) {
+    if (!keepPile) state.pile = [];
+    state.lastPlay = null; state.claimRank = null; state.claimLeader = null;
+    state.claimPlayed = []; state.claimPlays = []; state.passes = 0; state.passedBy = [];
+  }
+
   // Player leaves mid-game (host or not): removed, cards discarded, NO bot
   // ever plays for them. Remaining players continue; turn skips to the next
   // present player. If only one remains, the game ends with full rank
@@ -215,6 +227,9 @@
     var player = state.players[idx];
     if (player.left) return state;
     var wasTurn = state.turn === idx;
+    // Bluff pending win: hand already emptied, only confirmation was due.
+    // Capture before the hand is wiped below (bug 33).
+    var wasPendingWin = state.type === "bluff" && state.pendingWin === pid && player.hand.length === 0;
     player.left = true;
     if (!Array.isArray(state.leftOrder)) state.leftOrder = [];
     if (state.leftOrder.indexOf(pid) === -1) state.leftOrder.push(pid);
@@ -230,23 +245,58 @@
 
     if (state.type === "bluff") {
       if (state.pendingWin === pid) state.pendingWin = null;
+      if (wasPendingWin) {
+        // Bug 33: the pending player already emptied their hand, so they
+        // rank safe in finishOrder (not as a leaver/last). Without this
+        // the game ended winner=null, finishOrder=[remaining, leaver],
+        // and both the leaver (leave stats) and the remaining player
+        // were counted Bhabhi/last.
+        if (state.finishOrder.indexOf(pid) === -1) {
+          player.finish = state.finishOrder.length + 1;
+          state.finishOrder.push(pid);
+        }
+        state.leftOrder = state.leftOrder.filter(function (id) { return id !== pid; });
+      }
       if (Array.isArray(state.claimPlayed)) {
         state.claimPlayed = state.claimPlayed.filter(function (id) { return id !== pid; });
       }
       if (Array.isArray(state.passedBy)) state.passedBy = state.passedBy.filter(function (id) { return id !== pid; });
-      var claimBroken = !!(state.lastPlay && state.lastPlay.pid === pid);
-      // Leader left but someone else's claim is live: keep it challengeable.
-      if (!claimBroken && state.claimLeader === pid) state.claimLeader = state.players[bluffNext(state, idx)].id;
-      if (state.lastPlay && state.lastPlay.pid === pid) {
-        // Leaver's face-down cards are gone from the pile too.
-        state.lastPlay.cards.forEach(function (c) {
+      state.passes = Array.isArray(state.passedBy) ? state.passedBy.length : 0;
+      // Bug 32: consistent leave rule whoever threw. Only the leaver's
+      // own face-down cards leave the pile; everyone else's committed
+      // cards stay. If the leaver threw last, the previous throw becomes
+      // the challengeable lastPlay again instead of the whole pile
+      // vanishing (first thrower leaving already kept the pile).
+      var plays = Array.isArray(state.claimPlays) && state.claimPlays.length
+        ? state.claimPlays.slice()
+        : (state.lastPlay ? [{ pid: state.lastPlay.pid, cards: (state.lastPlay.cards || []).slice() }] : []);
+      var leaverWasLast = !!(state.lastPlay && state.lastPlay.pid === pid);
+      plays.filter(function (pl) { return pl.pid === pid; }).forEach(function (pl) {
+        (pl.cards || []).forEach(function (c) {
           var ci = state.pile.indexOf(c);
           if (ci !== -1) state.pile.splice(ci, 1);
         });
-      }
-      if (claimBroken) {
-        state.pile = []; state.lastPlay = null; state.claimRank = null;
-        state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
+      });
+      plays = plays.filter(function (pl) { return pl.pid !== pid; });
+      state.claimPlays = plays;
+      if (leaverWasLast) {
+        var prevPlay = plays[plays.length - 1];
+        if (prevPlay) {
+          state.lastPlay = { pid: prevPlay.pid, cards: prevPlay.cards.slice(),
+            claimRank: state.claimRank, count: prevPlay.cards.length };
+          state.claimLeader = plays[0].pid;
+          state.claimPlayed = plays.map(function (pl) { return pl.pid; })
+            .filter(function (id, i, a) { return a.indexOf(id) === i; });
+        } else {
+          // No throw left to challenge: claim ends, but any pile cards
+          // from an older state without throw history stay as stakes
+          // for the next claim instead of vanishing.
+          clearBluffClaim(state, true);
+        }
+      } else if (state.claimLeader === pid) {
+        // Leader left but someone else's claim is live: keep it challengeable.
+        state.claimLeader = plays.length ? plays[0].pid
+          : (state.lastPlay ? state.lastPlay.pid : state.players[bluffNext(state, idx)].id);
       }
       var activeB = bluffActive(state);
       // A pendingWin empty hand still counts as remaining: a third player
@@ -282,7 +332,7 @@
         state.pendingWin = null;
         var w = state.players.find(function (p) { return p.id === state.winner; });
         var bh = state.players.find(function (p) { return p.id === state.bhabhi; });
-        state.event = player.name + " left the game. " + (w && state.winner ? w.name + " wins Bluff! 🏆" : "Game over") +
+        state.event = player.name + (wasPendingWin ? " emptied their hand and is safe (#" + player.finish + "). " : " left the game. ") + (w && state.winner ? w.name + " wins Bluff! 🏆" : "Game over") +
           (bh && bh.id !== state.winner ? " " + bh.name + " is last." : "");
         if (activeB.length) state.turn = state.players.findIndex(function (p) { return p.id === activeB[0].id; });
         else if (pendingP) state.turn = state.players.findIndex(function (p) { return p.id === pendingP.id; });
@@ -296,8 +346,7 @@
       // pile is discarded and the thrower leads a new claim.
       if (state.lastPlay && state.players[state.turn].id === state.lastPlay.pid) {
         var thrower = state.players[state.turn];
-        state.pile = []; state.lastPlay = null; state.claimRank = null;
-        state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
+        clearBluffClaim(state);
         if (thrower.hand.length === 0) {
           var throwerFinished = bluffMarkSafe(state, thrower);
           state.event = player.name + " left the game — pile discarded. " + state.event;
@@ -310,7 +359,7 @@
           state.players[state.turn].name + " leads";
         return state;
       }
-      state.event = player.name + " left the game — " + state.players[state.turn].name + "'s turn";
+      state.event = player.name + (wasPendingWin ? " emptied their hand and is safe (#" + player.finish + ") — " : " left the game — ") + state.players[state.turn].name + "'s turn";
       return state;
     }
 
@@ -393,12 +442,18 @@
     var deck = shuffledDeck(rng);
     if (decks === 2) deck = deck.concat(shuffledDeck(rng));
     var ps = players.map(function (p) { return { id: p.id, name: p.name, hand: [], out: false, finish: 0 }; });
-    deck.forEach(function (card, i) { ps[i % ps.length].hand.push(card); });
+    // Fair start (bug 51): rotate the deal so extra cards do not always
+    // go to the first seats, and pick the first claim leader at random
+    // instead of always the host (seat 0).
+    var rand = rng || Math.random;
+    var dealOffset = Math.floor(rand() * ps.length) % ps.length;
+    deck.forEach(function (card, i) { ps[(i + dealOffset) % ps.length].hand.push(card); });
     ps.forEach(function (p) { p.hand = sortHand(p.hand); });
+    var firstTurn = Math.floor(rand() * ps.length) % ps.length;
     return { type: "bluff", decks: decks, status: "playing", players: ps, pile: [], lastPlay: null,
-      claimRank: null, claimLeader: null, claimPlayed: [], passes: 0, passedBy: [], pendingWin: null, winner: null, bhabhi: null, revealed: null,
-      finishOrder: [], trick: [], lastTrick: [], turn: 0, version: Date.now(),
-      event: ps[0].name + " starts Bluff — claim a rank and play 1-4 cards face down" };
+      claimRank: null, claimLeader: null, claimPlayed: [], claimPlays: [], passes: 0, passedBy: [], pendingWin: null, winner: null, bhabhi: null, revealed: null,
+      finishOrder: [], trick: [], lastTrick: [], turn: firstTurn, version: Date.now(),
+      event: ps[firstTurn].name + " starts Bluff — claim a rank and play 1-4 cards face down" };
   }
   function bluffActive(state) { return state.players.filter(function (p) { return !p.out && p.hand.length; }); }
   function bluffNext(state, from) {
@@ -442,7 +497,7 @@
     state.pendingWin = null;
     if (!w || w.hand.length !== 0) return false;
     var finished = bluffMarkSafe(state, w);
-    state.pile = []; state.lastPlay = null; state.claimRank = null; state.passes = 0; state.passedBy = []; state.claimLeader = null; state.claimPlayed = [];
+    clearBluffClaim(state);
     if (finished) {
       state.event = w.name + " is safe — " + state.event;
       return "finished";
@@ -457,6 +512,20 @@
     if (!cards || cards.length < 1 || cards.length > 4) throw new Error("Play 1-4 cards");
     var pendingByOther = !!(state.pendingWin && state.pendingWin !== pid);
     if (state.claimRank && !pendingByOther && claimRank !== state.claimRank) throw new Error("Claim must be " + state.claimRank);
+    // Bug 30: one throw per player per claim. When the turn comes back
+    // to someone who already threw in this claim (above all the claim
+    // leader after a full cycle), they may only Challenge (Show) or
+    // Pass — Pass discards the pile and the leader leads a new rank.
+    // Re-throwing reset the pass count, so an always-pass pile could
+    // loop forever and never end.
+    if (state.claimRank && !pendingByOther && state.lastPlay) {
+      var alreadyThrew = (Array.isArray(state.claimPlayed) && state.claimPlayed.indexOf(pid) !== -1) ||
+        (Array.isArray(state.claimPlays) && state.claimPlays.some(function (pl) { return pl.pid === pid; })) ||
+        state.lastPlay.pid === pid;
+      if (alreadyThrew) throw new Error(state.claimLeader === pid
+        ? "Claim cycle complete — Challenge (Show) or Pass. Pass discards the pile and you lead a new claim"
+        : "You already played this claim — Challenge (Show) or Pass");
+    }
     if (RANKS.indexOf(claimRank) === -1) throw new Error("Choose a claim rank");
     var player = state.players[idx];
     var handCopy = player.hand.slice();
@@ -474,11 +543,15 @@
     player.hand = handCopy;
     state.pile = state.pile.concat(cards);
     state.lastPlay = { pid: pid, cards: cards.slice(), claimRank: claimRank, count: cards.length };
-    if (!state.claimRank) { state.claimLeader = pid; state.claimPlayed = [pid]; }
+    if (!state.claimRank) { state.claimLeader = pid; state.claimPlayed = [pid]; state.claimPlays = []; }
     else {
       if (!Array.isArray(state.claimPlayed)) state.claimPlayed = [];
       if (state.claimPlayed.indexOf(pid) === -1) state.claimPlayed.push(pid);
     }
+    // Throw history: lets leave handling remove only the leaver's cards
+    // and restore the previous challengeable throw (bug 32).
+    if (!Array.isArray(state.claimPlays)) state.claimPlays = [];
+    state.claimPlays.push({ pid: pid, cards: cards.slice() });
     state.claimRank = claimRank; state.passes = 0; state.passedBy = []; state.revealed = null;
     state.pendingWin = player.hand.length === 0 ? pid : null;
     state.version += 1;
@@ -501,7 +574,7 @@
       claimRank: lp.claimRank, honest: honest, pickerName: picker.name, pileCount: pileCount };
     state.event = (honest ? "Honest! ✅ " : "Bluff caught! 🚨 ") + bluffer.name + " claimed " + lp.claimRank +
       " — shown: " + lp.cards.join(", ") + ". " + picker.name + " picks up " + pileCount + (pileCount === 1 ? " card" : " cards");
-    state.pile = []; state.lastPlay = null; state.claimRank = null; state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = []; state.pendingWin = null;
+    clearBluffClaim(state); state.pendingWin = null;
     state.version += 1;
     // Honest empty-hand bluffer is safe; game continues until one remains.
     // Keep the honest/shown-cards info in the event instead of overwriting it.
@@ -547,6 +620,26 @@
         return state;
       }
     }
+    // Turn came back to the last thrower (everyone else passed, left or
+    // is out): the pass cycle is complete — pile discarded, thrower
+    // leads a new claim. Guarantees an always-pass pile always ends.
+    if (state.lastPlay.pid === pid) {
+      var throwerP = state.players[idx];
+      clearBluffClaim(state);
+      state.version += 1;
+      if (throwerP.hand.length === 0) {
+        state.pendingWin = null;
+        var throwerDone = bluffMarkSafe(state, throwerP);
+        state.event = "Everyone passed — pile discarded. " + state.event;
+        if (throwerDone) return state;
+        state.turn = bluffNext(state, idx);
+        state.event += " " + state.players[state.turn].name + " leads";
+        return state;
+      }
+      state.event = "Everyone passed — pile discarded. " + throwerP.name + " leads a new claim";
+      state.turn = idx;
+      return state;
+    }
     // Full cycle: everyone played this claim and turn is back to the leader.
     // Leader passing (no Show) discards the pile and the leader leads a new
     // claim/rank himself; turn does NOT move to the last player.
@@ -554,8 +647,7 @@
     var playedAll = Array.isArray(state.claimPlayed) && activeNow.length > 1 &&
       activeNow.every(function (p) { return state.claimPlayed.indexOf(p.id) !== -1; });
     if (state.claimLeader === pid && playedAll && state.lastPlay.pid !== pid) {
-      state.pile = []; state.lastPlay = null; state.claimRank = null;
-      state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
+      clearBluffClaim(state);
       state.version += 1;
       state.event = state.players[idx].name + " passed — pile discarded. " + state.players[idx].name + " leads a new claim";
       state.turn = idx;
@@ -569,7 +661,7 @@
     if (everyonePassed) {
       var leaderId = state.lastPlay.pid;
       var leaderP = state.players.find(function (p) { return p.id === leaderId; });
-      state.pile = []; state.lastPlay = null; state.claimRank = null; state.claimLeader = null; state.claimPlayed = []; state.passes = 0; state.passedBy = [];
+      clearBluffClaim(state);
       if (leaderP && leaderP.hand.length === 0) {
         state.pendingWin = null;
         var passFinished = bluffMarkSafe(state, leaderP);
