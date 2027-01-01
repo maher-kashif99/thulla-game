@@ -13,6 +13,12 @@ var ICE_SERVERS = [
 function voiceSignalRef() {
   return db.collection("rooms").doc(roomCode).collection("voice");
 }
+function sigData(obj) {
+  // Safari: RTCSessionDescription/RTCIceCandidate attributes live on the
+  // prototype; explicit toJSON() is the only reliable serialization.
+  try { return JSON.stringify(obj && obj.toJSON ? obj.toJSON() : obj); }
+  catch (e) { return JSON.stringify(obj); }
+}
 function sendSignal(to, type, data) {
   if (!roomCode || botMode || spectating) return;
   voiceSignalRef().add({ from: me.id, to: to, type: type, data: data, createdAt: serverNow() })
@@ -75,10 +81,11 @@ function toggleSpeaker() {
   renderVoice();
 }
 function watchSpeaking(pid, stream) {
-  // iOS Safari: feeding the mic stream into WebAudio can silence/route the
-  // mic track (one-way voice). Self speaking-chip is cosmetic; skip on iOS.
-  if (pid === me.id && (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
-      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1))) return;
+  // iOS Safari: feeding ANY WebRTC stream (own mic OR remote) into WebAudio
+  // can silence/route that audio (one-way voice). Speaking-chip is cosmetic;
+  // skip the analyser entirely on iOS.
+  if (/iPhone|iPad|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) return;
   try {
     var ctx = ensureAudio(); if (!ctx) return;
     var oldA = analysers[pid];
@@ -169,6 +176,36 @@ setInterval(function () {
   });
   if (changed && voiceOn) renderVoice();
 }, 500);
+/* iOS Safari autoplay: a remote <audio> element created inside ontrack
+   (no user gesture) is blocked from playing. Pool elements are created and
+   play()-unlocked inside the sound-gate tap, then reused for remote peers. */
+var SILENT_WAV = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+window._voiceAudioPool = window._voiceAudioPool || [];
+function unlockVoiceAudioPool() {
+  for (var i = window._voiceAudioPool.length; i < 7; i++) {
+    var a = document.createElement("audio");
+    a.autoplay = true; a.playsInline = true;
+    a.setAttribute("playsinline", ""); a.setAttribute("webkit-playsinline", "");
+    a.style.display = "none"; a.src = SILENT_WAV;
+    document.body.appendChild(a);
+    window._voiceAudioPool.push(a);
+    (function (el) {
+      var pr; try { pr = el.play(); } catch (e) { pr = null; }
+      if (pr && pr.then) pr.then(function () { try { el.pause(); el.removeAttribute("src"); el.load(); } catch (e) {} }).catch(function () {});
+    })(a);
+  }
+}
+window.unlockVoiceAudioPool = unlockVoiceAudioPool;
+function takeVoiceAudio(pid) {
+  var a = document.getElementById("voice-audio-" + pid);
+  if (a) return a;
+  a = window._voiceAudioPool.pop() || document.createElement("audio");
+  a.id = "voice-audio-" + pid; a.autoplay = true; a.playsInline = true;
+  a.setAttribute("playsinline", ""); a.setAttribute("webkit-playsinline", "");
+  a.style.display = "none"; a.volume = 1;
+  if (!document.body.contains(a)) document.body.appendChild(a);
+  return a;
+}
 function closeVoicePeer(pid) {
   var entry = voicePeers[pid];
   if (entry) {
@@ -180,7 +217,11 @@ function closeVoicePeer(pid) {
   }
   delete analysers[pid]; delete speakingNow[pid];
   var a = document.getElementById("voice-audio-" + pid);
-  if (a) a.remove();
+  if (a) { // return the gesture-unlocked element to the pool for reuse
+    try { a.pause(); a.srcObject = null; } catch (e) {}
+    a.removeAttribute("id");
+    if (window._voiceAudioPool.length < 7) window._voiceAudioPool.push(a); else a.remove();
+  }
 }
 function makePeer(pid) {
   if (voicePeers[pid]) return voicePeers[pid];
@@ -189,18 +230,11 @@ function makePeer(pid) {
   voicePeers[pid] = entry;
   if (localStream) localStream.getTracks().forEach(function (t) { pc.addTrack(t, localStream); }); else { try { pc.addTransceiver("audio", { direction: "recvonly" }); } catch (e) {} }
   pc.onicecandidate = function (e) {
-    if (e.candidate) sendSignal(pid, "ice", JSON.stringify(e.candidate));
+    if (e.candidate) sendSignal(pid, "ice", sigData(e.candidate));
   };
   pc.ontrack = function (e) {
     window._remoteAudio = true; renderVoice();
-    var audio = document.getElementById("voice-audio-" + pid);
-    if (!audio) {
-      audio = document.createElement("audio");
-      audio.id = "voice-audio-" + pid; audio.autoplay = true; audio.playsInline = true;
-      audio.setAttribute("playsinline", ""); audio.setAttribute("webkit-playsinline", "");
-      audio.volume = 1;
-      document.body.appendChild(audio);
-    }
+    var audio = takeVoiceAudio(pid);
     var stream = (e.streams && e.streams[0]) || (e.track ? new MediaStream([e.track]) : null);
     if (stream && audio.srcObject !== stream) audio.srcObject = stream;
     audio.muted = !speakerOn; audio.volume = 1;
@@ -243,7 +277,7 @@ function makePeer(pid) {
       pc.createOffer({ iceRestart: true }).then(function (offer) {
         return pc.setLocalDescription(offer);
       }).then(function () {
-        if (voicePeers[pid] && voicePeers[pid].pc === pc) sendSignal(pid, "offer", JSON.stringify(pc.localDescription));
+        if (voicePeers[pid] && voicePeers[pid].pc === pc) sendSignal(pid, "offer", sigData(pc.localDescription));
       }).catch(function () {});
     }
     renderVoice();
@@ -266,7 +300,7 @@ function connectToPeer(pid) {
     entry.pc.createOffer().then(function (offer) {
       return entry.pc.setLocalDescription(offer);
     }).then(function () {
-      if (voicePeers[pid] === entry) sendSignal(pid, "offer", JSON.stringify(entry.pc.localDescription));
+      if (voicePeers[pid] === entry) sendSignal(pid, "offer", sigData(entry.pc.localDescription));
     }).catch(function () {});
   }
 }
@@ -323,15 +357,25 @@ function handleSignalInner(sig) {
       }).then(function (answer) {
         return entry.pc.setLocalDescription(answer);
       }).then(function () {
-        if (voicePeers[pid] === entry) sendSignal(pid, "answer", JSON.stringify(entry.pc.localDescription));
-      }).catch(function () {});
+        if (voicePeers[pid] === entry) sendSignal(pid, "answer", sigData(entry.pc.localDescription));
+      }).catch(function () {
+        // e.g. Safari rollback unsupported -> setRemoteDescription(offer)
+        // failed and the signal doc is already deleted: rebuild + reoffer.
+        if (voicePeers[pid] !== entry || !voiceOn) return;
+        closeVoicePeer(pid);
+        if (me.id < pid) connectToPeer(pid); else sendSignal(pid, "reoffer", "");
+      });
   } else if (sig.type === "answer") {
     entry.pc.setRemoteDescription(new RTCSessionDescription(JSON.parse(sig.data)))
       .then(function () {
         entry.remoteSet = true;
         entry.pendingIce.forEach(function (c) { entry.pc.addIceCandidate(c).catch(function () {}); });
         entry.pendingIce = [];
-      }).catch(function () {});
+      }).catch(function () {
+        if (voicePeers[pid] !== entry || !voiceOn) return;
+        closeVoicePeer(pid);
+        if (me.id < pid) connectToPeer(pid); else sendSignal(pid, "reoffer", "");
+      });
   } else if (sig.type === "ice") {
     var cand = new RTCIceCandidate(JSON.parse(sig.data));
     if (entry.remoteSet) entry.pc.addIceCandidate(cand).catch(function () {});
@@ -362,6 +406,14 @@ function getMic(force) {
     return Promise.reject(new Error("Microphone is not supported on this device"));
   var p = navigator.mediaDevices.getUserMedia({ audio: {
     echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+    .catch(function (e) {
+      // Safari can reject voice-processing constraints on some devices;
+      // a plain audio request still gives a working mic. Permission
+      // denials (NotAllowedError) are NOT retried.
+      if (e && (e.name === "OverconstrainedError" || e.name === "NotReadableError" || e.name === "TypeError"))
+        return navigator.mediaDevices.getUserMedia({ audio: true });
+      throw e;
+    })
     .then(function (stream) {
       window._iosMicStream = stream;
       stream.getAudioTracks().forEach(function (t) {
@@ -486,8 +538,13 @@ function startVoice(manual) {
       return;
     }
     voiceStarting = false;
+    var _upgradePeers = [];
     if (wasListenOnly) {
-      Object.keys(voicePeers).forEach(function (pid) { closeVoicePeer(pid); });
+      _upgradePeers = Object.keys(voicePeers);
+      // Tell peers to drop the recvonly connection at once; otherwise the
+      // initiator thinks it is still connected and never re-offers, so the
+      // upgraded mic stays silent until a slow retry (iPad one-way voice).
+      _upgradePeers.forEach(function (pid) { sendSignal(pid, "bye", ""); closeVoicePeer(pid); });
       if (voiceSignalUnsub) { voiceSignalUnsub(); voiceSignalUnsub = null; }
     }
     localStream = stream; voiceOn = true;
@@ -514,6 +571,7 @@ function startVoice(manual) {
       .onSnapshot(onSignals, function () {});
     voiceBackupPoll(onSignals, voiceRoom);
     connectVoicePeers();
+    _upgradePeers.forEach(function (pid) { if (!(me.id < pid)) sendSignal(pid, "reoffer", ""); });
     toast("🎙️ Voice connected");
     renderVoice();
   }).catch(function (e) {
