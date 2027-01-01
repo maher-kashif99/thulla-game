@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="12.7";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="12.8";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -85,7 +85,7 @@
   .trick-label { font-size:12px; opacity:.8; margin-bottom:6px; }
   @keyframes pop { 0% { transform:scale(.85) translateY(10px); opacity:.85; }
     100% { transform:scale(1) translateY(0); opacity:1; } }
-  /* Simple clean cards (v12.7): white always, big corner rank+suit,
+  /* Simple clean cards (v12.8): white always, big corner rank+suit,
      one large centre suit for every rank — no pip clutter. */
   .pcard { width:56px; height:80px; background:#fff; border-radius:10px; color:#111; position:relative; overflow:hidden;
     font-weight:800; font-size:17px; box-shadow:0 3px 8px rgba(0,0,0,.45); margin:0 auto 3px; border:1px solid #d1d5db; opacity:1; }
@@ -296,7 +296,7 @@
   <button class="menu-item" id="menu-get-apk">📥 Get APK File</button>
   <button class="menu-item" id="menu-check-update">⬆️ Check for Updates</button>
   <button class="menu-item" id="menu-logout">🚪 Log Out</button>
-  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v12.7</div>
+  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v12.8</div>
 </aside>
 <div class="wrap">
   <h1>♠ Thulla Game</h1>
@@ -527,7 +527,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=12.7"></script>
+<script src="game-engine.js?v=12.8"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -697,7 +697,7 @@ function show(screen) {
 function cardHtml(card, extraClass) {
   var suit=E.suitOf(card), rank=E.rankOf(card), glyph=SUIT_GLYPH[suit]||"?";
   var red=(suit==="H"||suit==="D")?" red":"";
-  /* Simple clean design (v12.7): big rank+suit corner, mirrored corner,
+  /* Simple clean design (v12.8): big rank+suit corner, mirrored corner,
      one large centre suit for ALL ranks — no pip layout/clutter. */
   var cornerCls="corner"+(rank==="10"?" r10":"");
   return '<div class="pcard'+red+" "+(extraClass||"")+'"><div class="'+cornerCls+'">'+esc(rank)+'<small>'+glyph+'</small></div><div class="center">'+glyph+'</div><div class="'+cornerCls+' br">'+esc(rank)+'<small>'+glyph+'</small></div></div>';
@@ -2401,6 +2401,7 @@ function submitBluff(action, pid, cards, claim) {
     else E.bluffPass(game, pid);
   } catch (e) { toast(e.message || "Invalid move"); return; }
   window._bluffGuardKey = bluffGuardKey; window._bluffGuardAt = Date.now();
+  if (botMode) botObserveBluff(room.game, game, action, pid, playCards);
   var status = game.status === "finished" ? "finished" : "playing";
   room.game = game; room.status = status; renderRoom();
   if (botMode) { saveBotGame(); scheduleBots(); return; }
@@ -2491,50 +2492,322 @@ function renderGame(game) {
 /* ---------- bot mode (offline, vs computer) ---------- */
 var BOT_NAMES = ["Bot Ali", "Bot Sheru", "Bot Raja", "Bot Munna", "Bot Goga", "Bot Billa", "Bot Chotu"];
 window.botLevel = localStorage.getItem("thulla-bot-level") || "medium";
-function botChoose(game, pid) {
-  var legal0 = E.legalCards(game, pid);
-  if (!legal0.length) return null;
-  if (window.botLevel === "easy" && Math.random() < 0.6) return legal0[Math.floor(Math.random() * legal0.length)];
-  if (window.botLevel === "medium" && Math.random() < 0.25) return legal0[Math.floor(Math.random() * legal0.length)];
+/* ---------- bot AI ----------
+   Bots never read another player's hidden cards. They only use their own hand,
+   hand sizes and what has already been shown on the table. */
+var BOT_SUITS = ["S", "H", "C", "D"];
+function botRandom(list) { return list[Math.floor(Math.random() * list.length)]; }
+function botMemory(game) {
+  if (!game.botMem) game.botMem = { voids: {}, known: {}, thrown: {}, seen: {}, gone: {}, shows: {}, lies: {} };
+  return game.botMem;
+}
+
+/* Thulla: remember who is void in which suit and who picked up which cards. */
+function botObserveThulla(prev, next, pid, card) {
+  var mem = botMemory(next), suit = E.suitOf(card);
+  mem.known[pid] = (mem.known[pid] || []).filter(function (c) { return c !== card; });
+  if (prev.trick.length && suit !== E.suitOf(prev.trick[0].card)) {
+    (mem.voids[pid] = mem.voids[pid] || {})[E.suitOf(prev.trick[0].card)] = true;
+  }
+  if ((next.event || "").indexOf("Thulla!") !== 0) return;
+  var cards = prev.trick.map(function (t) { return t.card; }).concat(card);
+  next.players.forEach(function (p) {
+    if (p.hand.indexOf(cards[0]) === -1) return;
+    mem.known[p.id] = (mem.known[p.id] || []).concat(cards);
+    cards.forEach(function (c) { if (mem.voids[p.id]) delete mem.voids[p.id][E.suitOf(c)]; });
+  });
+}
+
+/* Card-shedding heuristic. voids is null for a bot that does not count voids. */
+function botThullaSmart(game, pid, voids) {
   var legal = E.legalCards(game, pid);
-  if (legal.length === 1) return legal[0];
-  var meP = game.players.find(function (p) { return p.id === pid; });
-  var byVal = legal.slice().sort(function (a, b) { return E.valueOf(a) - E.valueOf(b); });
-  var counts = {};
-  meP.hand.forEach(function (c) { counts[E.suitOf(c)] = (counts[E.suitOf(c)] || 0) + 1; });
+  if (legal.length < 2) return legal[0] || null;
+  var idx = game.players.findIndex(function (p) { return p.id === pid; });
+  var hand = game.players[idx].hand, n = game.players.length;
+  var counts = { S: 0, H: 0, C: 0, D: 0 }, used = { S: 0, H: 0, C: 0, D: 0 };
+  hand.forEach(function (c) { counts[E.suitOf(c)]++; });
+  (game.waste || []).forEach(function (c) { used[E.suitOf(c)]++; });
+  var played = game.trick.map(function (t) { return t.pid; });
+  var after = [];
+  for (var s = 1; s < n; s++) {
+    var p = game.players[(idx + s) % n];
+    if (!p.out && played.indexOf(p.id) === -1) after.push(p);
+  }
+  // Chance that somebody still to play cannot follow this suit.
+  function danger(suit) {
+    if (game.trickNo === 1 || !after.length) return 0;
+    if (voids && after.some(function (p) { return (voids[p.id] || {})[suit]; })) return 1;
+    var out = 13 - used[suit] - counts[suit];
+    game.trick.forEach(function (t) { if (E.suitOf(t.card) === suit) out--; });
+    if (out < after.length) return 0.95;
+    return Math.min(0.9, after.length * after.length / (out * out) + used[suit] * 0.02);
+  }
+  var low = legal.slice().sort(function (a, b) { return E.valueOf(a) - E.valueOf(b); });
   if (!game.trick.length) {
-    // Lead low from longest suit; avoid leading Ace/King early
-    var safe = byVal.filter(function (c) { return E.valueOf(c) <= 11; });
-    var pool = safe.length ? safe : byVal;
-    // Avoid leading the same suit that just caused a thulla
-    if (game.lastTrick && game.lastTrick.length && /Thulla/.test(game.event || "")) {
-      var badSuit = E.suitOf(game.lastTrick[0].card);
-      var alt = pool.filter(function (c) { return E.suitOf(c) !== badSuit; });
-      if (alt.length) pool = alt;
-    }
-    // Add variety so bots do not repeat the exact same lead
-    if (meP.hand.length <= 3) return byVal[byVal.length - 1]; // endgame: shed highest
-    return pool.slice().sort(function (a, b) {
-      var d = counts[E.suitOf(b)] - counts[E.suitOf(a)];
-      return d !== 0 ? d : E.valueOf(a) - E.valueOf(b);
-    })[0];
+    var best = null, bestScore = Infinity;
+    low.forEach(function (c) {
+      var suit = E.suitOf(c), v = E.valueOf(c), higherOut = 14 - v, d = danger(suit);
+      for (var i = 0; i < hand.length; i++) if (E.suitOf(hand[i]) === suit && E.valueOf(hand[i]) > v) higherOut--;
+      (game.waste || []).forEach(function (w) { if (E.suitOf(w) === suit && E.valueOf(w) > v) higherOut--; });
+      var pickUp = higherOut <= 0 ? 1 : Math.pow(0.5, higherOut);
+      // Safe suit: shed a high card. Risky suit: lead low so someone else is highest.
+      var score = d * pickUp * 40 + d * 6 - (1 - d) * v * 0.6 + counts[suit] * 0.4;
+      if (score < bestScore) { bestScore = score; best = c; }
+    });
+    return best;
   }
   var led = E.suitOf(game.trick[0].card);
-  var follow = byVal.filter(function (c) { return E.suitOf(c) === led; });
-  if (!follow.length) {
-    // Thulla: dump highest card of shortest suit to create a void
-    return byVal.slice().sort(function (a, b) {
-      var d = counts[E.suitOf(a)] - counts[E.suitOf(b)];
-      return d !== 0 ? d : E.valueOf(b) - E.valueOf(a);
+  if (E.suitOf(low[0]) !== led) {
+    // Giving a thulla: dump high cards first, especially from short suits.
+    return low.slice().sort(function (a, b) {
+      return (E.valueOf(b) * 2 - counts[E.suitOf(b)]) - (E.valueOf(a) * 2 - counts[E.suitOf(a)]);
     })[0];
   }
-  var highest = Math.max.apply(null, game.trick.filter(function (t) {
-    return E.suitOf(t.card) === led;
-  }).map(function (t) { return E.valueOf(t.card); }));
-  var duck = follow.filter(function (c) { return E.valueOf(c) < highest; });
-  if (duck.length) return duck[duck.length - 1]; // stay under, shed biggest safe card
-  return follow[0]; // must go over: smallest possible
+  var top = 0;
+  game.trick.forEach(function (t) { if (E.suitOf(t.card) === led) top = Math.max(top, E.valueOf(t.card)); });
+  var under = low.filter(function (c) { return E.valueOf(c) < top; });
+  if (danger(led) < 0.3) return low[low.length - 1];
+  if (under.length) return under[under.length - 1];
+  return after.length ? low[0] : low[low.length - 1];
 }
+
+function botClone(game) {
+  return {
+    status: game.status, trickNo: game.trickNo, turn: game.turn, leader: game.leader,
+    version: 0, event: "", bhabhi: null, lastTrick: [],
+    trick: game.trick.map(function (t) { return { pid: t.pid, card: t.card }; }),
+    trickPlayers: (game.trickPlayers || []).slice(),
+    waste: (game.waste || []).slice(), finishOrder: (game.finishOrder || []).slice(),
+    players: game.players.map(function (p) {
+      return { id: p.id, name: p.name, out: p.out, finish: p.finish, hand: p.hand.slice() };
+    })
+  };
+}
+
+/* Deal the unseen cards to opponents in a way that matches everything observed. */
+function botSampleWorld(game, pid) {
+  var mem = game.botMem || { voids: {}, known: {} }, seen = {};
+  function see(c) { seen[c] = true; }
+  game.players.forEach(function (p) { if (p.id === pid) p.hand.forEach(see); });
+  (game.waste || []).forEach(see);
+  game.trick.forEach(function (t) { see(t.card); });
+  var world = botClone(game), need = [];
+  world.players.forEach(function (p, i) {
+    if (p.id === pid) return;
+    var size = game.players[i].hand.length;
+    p.hand = (mem.known[p.id] || []).filter(function (c) { return !seen[c]; }).slice(0, size);
+    p.hand.forEach(see);
+    need.push({ p: p, size: size, voids: mem.voids[p.id] || {} });
+  });
+  var pool = [];
+  BOT_SUITS.forEach(function (s) {
+    E.RANKS.forEach(function (r) { if (!seen[s + "-" + r]) pool.push(s + "-" + r); });
+  });
+  for (var i = pool.length - 1; i > 0; i--) {
+    var j = Math.floor(Math.random() * (i + 1)), t = pool[i]; pool[i] = pool[j]; pool[j] = t;
+  }
+  // Most restricted players are dealt first.
+  need.sort(function (a, b) { return Object.keys(b.voids).length - Object.keys(a.voids).length; });
+  need.forEach(function (q) {
+    for (var k = 0; k < pool.length && q.p.hand.length < q.size; k++) {
+      if (!q.voids[E.suitOf(pool[k])]) { q.p.hand.push(pool[k]); pool.splice(k, 1); k--; }
+    }
+  });
+  need.forEach(function (q) { while (q.p.hand.length < q.size && pool.length) q.p.hand.push(pool.pop()); });
+  return world;
+}
+
+/* Play a sampled world to the end. Returns a penalty: 0 is best, 1 is Bhabhi. */
+function botRollout(world, pid, card) {
+  var me0 = world.players.find(function (p) { return p.id === pid; });
+  var voids = {}, move = card, actor = pid;
+  for (var step = 0; step < 300; step++) {
+    var led = world.trick.length ? E.suitOf(world.trick[0].card) : null;
+    if (led && E.suitOf(move) !== led) (voids[actor] = voids[actor] || {})[led] = true;
+    var size = world.trick.length;
+    E.playCard(world, actor, move);
+    if (world.event.indexOf("Thulla!") === 0 && size) {
+      // The collector now holds this suit again.
+      var who = world.players[world.turn];
+      if (who && voids[who.id]) delete voids[who.id][led];
+    }
+    world.event = "";
+    if (me0.out) return 0.03 * me0.finish;
+    if (world.status !== "playing") return world.bhabhi === pid ? 1 : 0;
+    actor = world.players[world.turn].id;
+    if (Math.random() < 0.05) move = botRandom(E.legalCards(world, actor));
+    else move = botThullaSmart(world, actor, voids);
+  }
+  return Math.min(0.9, 0.3 + me0.hand.length / 40);
+}
+
+/* Hard: simulate many possible deals and keep the card that loses least often. */
+function botThullaHard(game, pid) {
+  var legal = E.legalCards(game, pid);
+  if (legal.length < 2) return legal[0] || null;
+  var base = botThullaSmart(game, pid, (game.botMem || {}).voids || {});
+  var totals = legal.map(function (c) { return c === base ? -0.5 : 0; });
+  var end = Date.now() + (window.botThinkMs || 600);
+  for (var s = 0; s < 400 && (s < 8 || Date.now() < end); s++) {
+    var world = botSampleWorld(game, pid);
+    for (var i = 0; i < legal.length; i++) totals[i] += botRollout(botClone(world), pid, legal[i]);
+  }
+  return legal[totals.indexOf(Math.min.apply(null, totals))];
+}
+
+function botChoose(game, pid) {
+  var legal = E.legalCards(game, pid);
+  if (!legal.length) return null;
+  var level = window.botLevel || "medium";
+  if (level === "hard") return botThullaHard(game, pid);
+  if (level === "easy") return Math.random() < 0.45 ? botRandom(legal) : botThullaSmart(game, pid, null);
+  return Math.random() < 0.08 ? botRandom(legal) : botThullaSmart(game, pid, null);
+}
+
+/* Bluff: remember own thrown cards, shown cards and each player's record. */
+function botObserveBluff(prev, next, action, pid, cards) {
+  var mem = botMemory(next);
+  function add(map, who, rank, n) {
+    var m = map[who] = map[who] || {};
+    m[rank] = (m[rank] || 0) + n;
+  }
+  var added = action === "play" ? cards.length : 0;
+  if (action !== "challenge" && prev.pile.length && next.pile.length < prev.pile.length + added) {
+    // Pile was discarded: each player knows its own cards are out of the game.
+    Object.keys(mem.thrown).forEach(function (who) {
+      mem.thrown[who].forEach(function (c) { add(mem.gone, who, E.rankOf(c), 1); });
+    });
+    mem.thrown = {};
+  }
+  if (action === "play") {
+    mem.thrown[pid] = (mem.thrown[pid] || []).concat(cards);
+    // Any of the player's known cards may have just left the hand.
+    Object.keys(mem.seen).forEach(function (viewer) {
+      var m = mem.seen[viewer][pid] || {};
+      Object.keys(m).forEach(function (r) { m[r] = Math.max(0, m[r] - cards.length); });
+    });
+  } else if (action === "challenge" && prev.lastPlay && next.revealed) {
+    var lp = prev.lastPlay, rev = next.revealed;
+    var picker = rev.honest ? pid : lp.pid;
+    mem.shows[lp.pid] = (mem.shows[lp.pid] || 0) + 1;
+    if (!rev.honest) mem.lies[lp.pid] = (mem.lies[lp.pid] || 0) + 1;
+    next.players.forEach(function (v) {
+      if (v.id === picker) return;
+      var mine = (mem.thrown[v.id] || []).slice();
+      if (v.id !== lp.pid) mine = mine.concat(lp.cards);
+      else mine = mine.length ? mine : lp.cards.slice();
+      var seen = mem.seen[v.id] = mem.seen[v.id] || {};
+      seen[picker] = seen[picker] || {};
+      mine.forEach(function (c) { var r = E.rankOf(c); seen[picker][r] = (seen[picker][r] || 0) + 1; });
+    });
+    mem.thrown = {};
+  }
+}
+
+/* How many copies of a rank this bot can account for, outside the claimer's hand. */
+function botAccounted(game, pid, rank, claimer) {
+  var me0 = game.players.find(function (p) { return p.id === pid; });
+  var mem = game.botMem || {};
+  function isRank(c) { return E.rankOf(c) === rank; }
+  var n = me0.hand.filter(isRank).length;
+  if (window.botLevel !== "hard") return n;
+  n += ((mem.thrown || {})[pid] || []).filter(isRank).length;
+  n += ((mem.gone || {})[pid] || {})[rank] || 0;
+  var seen = (mem.seen || {})[pid] || {};
+  Object.keys(seen).forEach(function (who) { if (who !== claimer) n += seen[who][rank] || 0; });
+  return n;
+}
+
+/* Estimated chance that the last claim was a lie. */
+function botLieChance(game, pid) {
+  var lp = game.lastPlay, total = 4 * (game.decks || 1);
+  var left = total - botAccounted(game, pid, lp.claimRank, lp.pid);
+  if (lp.count > left) return 1;
+  var me0 = game.players.find(function (p) { return p.id === pid; });
+  var claimer = game.players.find(function (p) { return p.id === lp.pid; });
+  var share = Math.min(1, (claimer.hand.length + lp.count) / Math.max(1, 52 * (game.decks || 1) - me0.hand.length));
+  var has = 0, term = Math.pow(1 - share, left);
+  for (var k = 0; k <= left; k++) {
+    if (k >= lp.count) has += term;
+    term = share >= 1 ? (k + 1 === left ? 1 : 0) : term * (left - k) / (k + 1) * share / (1 - share);
+  }
+  var mem = game.botMem || {}, bluffRate = 0.35;
+  if (window.botLevel === "hard") {
+    bluffRate = (((mem.lies || {})[lp.pid] || 0) + 0.5) / (((mem.shows || {})[lp.pid] || 0) + 1.4);
+  }
+  var lie = bluffRate * [1, 0.8, 0.6, 0.45][lp.count - 1];
+  return lie / (lie + (1 - bluffRate) * has);
+}
+
+function botBluffChoose(game, pid) {
+  var p = game.players.find(function (x) { return x.id === pid; });
+  var hand = p.hand.slice(), level = window.botLevel || "medium";
+  if (!hand.length) return game.lastPlay ? { action: "pass" } : { action: "challenge" };
+  var total = 4 * (game.decks || 1);
+  var pending = !!(game.pendingWin && game.pendingWin !== pid);
+  var claim = pending ? null : game.claimRank;
+  var byRank = {};
+  hand.forEach(function (c) { (byRank[E.rankOf(c)] = byRank[E.rankOf(c)] || []).push(c); });
+  var matching = claim ? (byRank[claim] || []) : [];
+
+  if (game.lastPlay && game.lastPlay.pid !== pid) {
+    var others = game.players.filter(function (x) { return x.id !== pid && !x.out && x.hand.length; });
+    // Accepting the pending empty hand would leave this bot as the loser.
+    if (pending && !others.length) return { action: "challenge" };
+    if (level === "easy") {
+      if (Math.random() < 0.12) return { action: "challenge" };
+    } else {
+      var chance = botLieChance(game, pid);
+      var limit = 0.68;
+      if (level === "hard") {
+        // Careful by default, quicker to challenge a player who keeps getting caught.
+        var mem = game.botMem || {}, who = game.lastPlay.pid;
+        var caught = ((mem.lies || {})[who] || 0) / Math.max(3, (mem.shows || {})[who] || 0);
+        limit = 0.93 - caught * 0.35;
+      }
+      if (pending) limit = 0.3;
+      if (chance >= 1 || chance + (Math.random() - 0.5) * 0.12 > limit) return { action: "challenge" };
+    }
+  }
+
+  var ranks = Object.keys(byRank).sort(function (a, b) { return byRank[b].length - byRank[a].length; });
+  // Cards that are least useful to keep: smallest rank groups first.
+  function junk(exclude, n) {
+    var out = [];
+    for (var i = ranks.length - 1; i >= 0 && out.length < n; i--) {
+      if (ranks[i] !== exclude) out = out.concat(byRank[ranks[i]].slice(0, n - out.length));
+    }
+    return out.length ? out : hand.slice(0, 1);
+  }
+  function play(cards, rank) { return { action: "play", cards: cards.slice(0, 4), claim: rank }; }
+
+  if (level === "easy") {
+    var easyRank = claim || botRandom(ranks);
+    if (byRank[easyRank] && Math.random() < 0.55) return play(byRank[easyRank].slice(0, 1 + Math.floor(Math.random() * 2)), easyRank);
+    if (claim && Math.random() < 0.3) return { action: "pass" };
+    return play(junk(null, 1 + Math.floor(Math.random() * 3)), easyRank);
+  }
+
+  if (!claim) {
+    // Leading: go out honestly if possible, otherwise open with the biggest group.
+    var lead = ranks[0];
+    if (ranks.length === 1) return play(byRank[lead], lead);
+    var cards = byRank[lead].slice(0, 4);
+    if (cards.length < 4 && hand.length > cards.length + 1 && level === "medium" && Math.random() < 0.15) cards = cards.concat(junk(lead, 1));
+    return play(cards, lead);
+  }
+  if (matching.length) return play(matching, claim);
+
+  var last = game.lastPlay;
+  var room0 = total - botAccounted(game, pid, claim, null);
+  var bluffChance = 0.4;
+  if (room0 <= 0) bluffChance = 0;
+  if (hand.length === 1) bluffChance = 0.15;
+  if (game.pile.length >= 12) bluffChance *= 0.5;
+  if (last && Math.random() >= bluffChance) return { action: "pass" };
+  return play(junk(claim, room0 >= 2 && hand.length > 5 && Math.random() < 0.25 ? 2 : 1), claim);
+}
+
 function saveBotGame() {
   if (!botMode || !room || !room.game || room.game.status !== "playing") return;
   try { localStorage.setItem("thulla-bot-save", JSON.stringify({
@@ -2556,36 +2829,6 @@ function startBotGame() {
   prevGameSnap = null;
   renderRoom(); saveBotGame();
   scheduleBots();
-}
-function botBluffChoose(game, pid) {
-  var p = game.players.find(function (x) { return x.id === pid; });
-  var hand = p.hand.slice(), level = window.botLevel || "medium";
-  if (!hand.length) return game.lastPlay ? { action: "pass" } : { action: "challenge" };
-  var challengeP = level === "easy" ? 0.12 : level === "hard" ? 0.38 : 0.25;
-  var bluffP = level === "easy" ? 0.55 : level === "hard" ? 0.3 : 0.42;
-  if (game.lastPlay && game.lastPlay.pid !== pid) {
-    // Hard bots challenge more when pile is big / claim count is suspicious
-    var suspicion = challengeP + (game.pile.length >= 8 ? 0.15 : 0) + (game.lastPlay.count >= 4 ? 0.12 : 0);
-    if (Math.random() < suspicion) return { action: "challenge" };
-    if (Math.random() < (level === "hard" ? 0.1 : 0.2)) return { action: "pass" };
-  }
-  var claim = (game.pendingWin && game.pendingWin !== pid) ? null : game.claimRank;
-  if (!claim) {
-    // claim rank bot holds most of (honest start), hard sometimes bluffs
-    var counts = {};
-    hand.forEach(function (c) { var r = E.rankOf(c); counts[r] = (counts[r] || 0) + 1; });
-    claim = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; })[0];
-    if (Math.random() < bluffP * 0.5) claim = E.RANKS[Math.floor(Math.random() * E.RANKS.length)];
-  }
-  var honest = hand.filter(function (c) { return E.rankOf(c) === claim; });
-  var cards;
-  if (honest.length && Math.random() >= bluffP) {
-    cards = honest.slice(0, Math.min(honest.length, 1 + Math.floor(Math.random() * Math.min(4, honest.length))));
-  } else {
-    var pool = hand.slice().sort(function () { return Math.random() - 0.5; });
-    cards = pool.slice(0, Math.min(hand.length, 1 + Math.floor(Math.random() * Math.min(3, hand.length))));
-  }
-  return { action: "play", cards: cards, claim: claim };
 }
 function scheduleBots() {
   if (!botMode || !room || !room.game || room.game.status !== "playing") return;
@@ -2628,6 +2871,7 @@ function submitMove(pid, card) {
     return; // invalid attempt must not arm the guard against a valid retry
   }
   window._moveGuardKey = guardKey; window._moveGuardAt = Date.now();
+  if (botMode) botObserveThulla(room.game, game, pid, card);
   var status = game.status === "finished" ? "finished" : "playing";
   if ((game.event || "").indexOf("Thulla!") === 0) {
     game.thullaAt = Date.now();
