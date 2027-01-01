@@ -3,7 +3,38 @@
 var bluffSelected = [];
 var bluffSelHandKey = "";
 var bluffSelVer = 0;
+/* Bug 52: renderRoom fires on every snapshot/poll, and rebuilding the
+   opponents + hand DOM (with fresh onclick bindings) each time is the
+   main render cost — including while the game screen is not even the
+   visible one. Skip the rebuild when nothing the DOM shows has
+   changed: game version/event, my selection, spectating and who is
+   online (presence dots) fully determine this screen. */
+var _renderSig = "";
+function gameRenderSig(game) {
+  var online = (typeof onlinePlayers !== "undefined" && onlinePlayers)
+    ? onlinePlayers.map(function (p) { return p.id; }).sort().join(",") : "";
+  return [game.type || "thulla", game.version, game.status, game.turn,
+    game.event || "", spectating ? 1 : 0, online,
+    (game.players || []).map(function (p) {
+      var dir = (window.playersDir || {})[p.id] || {};
+      return p.id + ":" + p.hand.length + ":" + (p.out ? 1 : 0) + ":" + (p.left ? 1 : 0) + ":" +
+        (p.finish || 0) + ":" + (p.name || "") + ":" + (dir.photo || "").length + ":" + (dir.equipped || "");
+    }).join("|"),
+    game.type === "bluff" ? bluffSelected.join(",") : (typeof selectedCard !== "undefined" ? selectedCard || "" : "")
+  ].join("#");
+}
+document.addEventListener("visibilitychange", function () {
+  // A render skipped while backgrounded must not leave a stale table.
+  if (!document.hidden && typeof room !== "undefined" && room && room.game &&
+      (room.status === "playing" || room.status === "finished")) {
+    _renderSig = "";
+    if (typeof renderRoom === "function") renderRoom();
+  }
+});
 function renderBluff(game) {
+  var sig = gameRenderSig(game);
+  if (sig === _renderSig) return;
+  _renderSig = sig;
   var myIdx = game.players.findIndex(function (p) { return p.id === me.id; });
   $("opponents").innerHTML = game.players.map(function (p, i) {
     if (p.id === me.id) return "";
@@ -63,7 +94,14 @@ function renderBluff(game) {
   var pendingConfirm = !!(game.pendingWin && game.pendingWin !== me.id && myTurn);
   if (game.claimRank && !pendingConfirm) { claimSel.value = game.claimRank; claimSel.disabled = true; }
   else claimSel.disabled = !myTurn;
-  $("bluff-play").disabled = !myTurn || !bluffSelected.length;
+  // Bug 30: already threw in this claim — only Challenge/Pass now.
+  var alreadyThrew = !pendingConfirm && !!game.claimRank && !!game.lastPlay &&
+    (game.lastPlay.pid === me.id || (game.claimPlayed || []).indexOf(me.id) !== -1 ||
+     (game.claimPlays || []).some(function (pl) { return pl.pid === me.id; }));
+  $("bluff-play").disabled = !myTurn || !bluffSelected.length || alreadyThrew;
+  $("bluff-play").title = alreadyThrew
+    ? "You already played this claim — Challenge (Show) or Pass. Pass discards the pile and the claim leader leads a new claim"
+    : "";
   $("bluff-challenge").disabled = !myTurn || !game.lastPlay;
   $("bluff-pass").disabled = !myTurn || !game.lastPlay;
   $("bluff-play").onclick = function () { submitBluff("play"); };
@@ -107,8 +145,13 @@ function submitBluff(action, pid, cards, claim) {
       tx.update(ref, { game: game, status: status, updatedAt: Date.now() });
     });
   }).then(function () {
-    if (!applied) { toast("Move not saved — resyncing"); return resyncRoomFromServer(code); }
+    if (!applied) {
+      // Bug 36: failed move must not arm the guard against a correct retry.
+      if (window._bluffGuardKey === bluffGuardKey) { window._bluffGuardKey = ""; window._bluffGuardAt = 0; }
+      toast("Move not saved — resyncing"); return resyncRoomFromServer(code);
+    }
   }).catch(function () {
+    if (window._bluffGuardKey === bluffGuardKey) { window._bluffGuardKey = ""; window._bluffGuardAt = 0; }
     toast("Move not saved — resyncing"); return resyncRoomFromServer(code);
   }).finally(function () {
     moveSyncPending = Math.max(0, moveSyncPending - 1); moveSyncSettledAt = Date.now();
@@ -116,6 +159,9 @@ function submitBluff(action, pid, cards, claim) {
 }
 function renderGame(game) {
   if (game && game.type === "bluff") { renderBluff(game); return; }
+  var sig = gameRenderSig(game);
+  if (sig === _renderSig) return;
+  _renderSig = sig;
   var bc = $("bluff-controls"); if (bc) bc.classList.add("hidden");
   var myIdx = game.players.findIndex(function (p) { return p.id === me.id; });
   $("opponents").innerHTML = game.players.map(function (p, i) {

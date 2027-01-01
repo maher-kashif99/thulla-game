@@ -48,7 +48,7 @@ function claimUsername(username, pin, ownerId, ownerUsername) {
         if (doc.exists && doc.data().playerId !== ownerId) {
           throw new Error("That username is already taken. Please choose another.");
         }
-        tx.set(ref, { playerId: ownerId, pinHash: hash, createdAt: Date.now() });
+        tx.set(ref, { playerId: ownerId, pinHash: hash, createdAt: serverNow() });
       });
     });
   });
@@ -309,7 +309,7 @@ $("start-game").onclick = startGame;
 function setBluffDecks(n) {
   if (window._creatingRoom) { toast("Room is being created…"); return; }
   if (!roomCode || !isHost() || !room || room.status !== "lobby" || room.gameType !== "bluff") return;
-  db.collection("rooms").doc(roomCode).update({ bluffDecks: n, updatedAt: Date.now() })
+  db.collection("rooms").doc(roomCode).update({ bluffDecks: n, updatedAt: serverNow() })
     .then(function () { toast(n === 2 ? "2 decks (104 cards) selected" : "1 deck (52 cards) selected"); })
     .catch(function () { toast("Could not save deck choice. Check internet."); });
 }
@@ -330,6 +330,8 @@ $("menu-logout").onclick = function () {
   allPlayers = []; onlinePlayers = []; openRooms = []; liveGames = [];
   window.playersDir = {}; playersLoaded = false; lastOnlineKey = "";
   currentInvite = null; window._pendingInvites = {}; $("invite-pop").classList.add("hidden");
+  window._handledJoinReq = {}; window._answeringReq = {}; window._joiningCode = null;
+  window._createPrev = null; window._acceptRetries = {};
   dmThreads = {}; profileOpenId = ""; closeProfile(); closeChat(); closeInbox(); renderDmBadge();
   clearPasswordFields(); refreshDrawerProfile();
   toast("Logged out");
@@ -369,9 +371,19 @@ $("invite-accept").onclick = function () {
     if (ok) {
       db.collection("invites").doc(inv.id).update({ status: "accepted" }).catch(function () {});
       if (window._pendingInvites) delete window._pendingInvites[inv.id];
-    } else if (serverNow() < (inv.expiresAt || inv.createdAt + 10000)) {
-      // Join failed (busy/full/started): invite is not consumed; show again.
+    } else if (serverNow() < (inv.expiresAt || inv.createdAt + 10000) &&
+        (busy.join || busy.create)) {
+      // Join could not even start (busy): keep the invite and retry
+      // showing it shortly instead of consuming it.
       if (window._pendingInvites) window._pendingInvites[inv.id] = inv;
+      setTimeout(showNextInvite, 3000);
+      return;
+    } else {
+      // Join failed (full/started/gone): do not pop the same invite
+      // straight back up in a loop. Dismiss it locally; the sender
+      // sees it expire.
+      if (typeof dismissInviteLocally === "function") dismissInviteLocally(inv.id, inv.expiresAt);
+      if (window._pendingInvites) delete window._pendingInvites[inv.id];
     }
     showNextInvite();
   };
@@ -537,7 +549,7 @@ function shopState() { try { return JSON.parse(profileGet(shopKey()) || "{}"); }
 function shopStateFor(username) { try { return JSON.parse(profileGet("thulla-shop-" + (username || "guest")) || "{}"); } catch (e) { return {}; } }
 function saveShop(st) {
   if (st.equipped === "frame-royal" && me.username !== "kashif99") st.equipped = "";
-  st.updatedAt = Date.now();
+  st.updatedAt = serverNow();
   profileSet(shopKey(), JSON.stringify(st));
   if (me.id && me.username) { var _dk = profileDirtyKey();
     db.collection("players").doc(me.id).set({ shop: st, equipped: st.equipped || "" }, { merge: true }).then(function(){ clearProfileDirty(_dk); }).catch(function(){ markProfileDirty(); }); }
@@ -619,7 +631,7 @@ function renderShop() {
       var prevStats = profileGet(buyerStatsKey), prevShop = profileGet(buyerShopKey);
       if (buying) { st2.points -= it.price; shop2[it.id] = true; }
       shop2.equipped = it.id;
-      st2.updatedAt = Date.now(); shop2.updatedAt = st2.updatedAt;
+      st2.updatedAt = serverNow(); shop2.updatedAt = st2.updatedAt;
       saveStats(st2);
       profileSet(buyerShopKey, JSON.stringify(shop2));
       window._lastEquippedSync = it.id; // single write below covers equipped too
@@ -733,4 +745,67 @@ else if (me.username) {
       else localStorage.removeItem("thulla-last-room");
     }).catch(function () {});
   }
+}
+
+/* ---------- notifications service worker + overlay fixes ---------- */
+/* Register sw.js (project root, deployed next to index.html) so
+   notifications use registration.showNotification — the page
+   Notification constructor is blocked on Android Chrome, which made
+   invite/DM notifications silently never appear there. No fetch
+   handler in the worker: it must never cache a stale app version. */
+(function () {
+  if (!("serviceWorker" in navigator) || location.protocol !== "https:") return;
+  navigator.serviceWorker.register("sw.js").then(function (reg) {
+    window._swReg = reg;
+  }).catch(function () {});
+  if (navigator.serviceWorker.ready) {
+    navigator.serviceWorker.ready.then(function (reg) {
+      if (reg) window._swReg = reg;
+    }).catch(function () {});
+  }
+})();
+/* Update banner (z-index 150) covered the invite popup (120) and chat
+   header (98), blocking their buttons. Keep it under overlays; it is
+   still fully visible/dismissible on the home screen. */
+(function () {
+  var style = document.createElement("style");
+  style.textContent = "#update-banner{z-index:90!important}";
+  document.head.appendChild(style);
+})();
+/* Back button: the invite popup is the topmost overlay, so back must
+   dismiss it before closing any screen underneath it. back.js loads
+   after this file, so wrap window.thullaBack once it exists. */
+(function () {
+  var tries = 0;
+  var timer = setInterval(function () {
+    if (typeof window.thullaBack === "function" && !window._thullaBackWrapped) {
+      window._thullaBackWrapped = true;
+      clearInterval(timer);
+      var original = window.thullaBack;
+      window.thullaBack = function () {
+        var invPop = document.getElementById("invite-pop");
+        if (invPop && !invPop.classList.contains("hidden")) {
+          invPop.classList.add("hidden");
+          if (typeof currentInvite !== "undefined" && currentInvite) {
+            if (typeof window.dismissInviteLocally === "function")
+              window.dismissInviteLocally(currentInvite.id, currentInvite.expiresAt);
+            if (window._pendingInvites) delete window._pendingInvites[currentInvite.id];
+            currentInvite = null;
+          }
+          if (typeof showNextInvite === "function") showNextInvite();
+          return true;
+        }
+        return original();
+      };
+    } else if (++tries > 100) clearInterval(timer);
+  }, 100);
+})();
+
+/* Service worker notification click (DM): open that chat. */
+if ("serviceWorker" in navigator && navigator.serviceWorker.addEventListener) {
+  navigator.serviceWorker.addEventListener("message", function (event) {
+    var data = event.data || {};
+    if (data.type === "thulla-open-chat" && data.chatPid &&
+        typeof openChat === "function") openChat(data.chatPid);
+  });
 }

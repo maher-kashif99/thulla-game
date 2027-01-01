@@ -12,6 +12,48 @@ function setRoomCreatingSkeleton(on) {
     var b = $(id); if (b) b.disabled = !!on;
   });
 }
+/* Drop the previous room/bot membership after a successful create (or
+   when the skeleton lobby is abandoned). Mirrors leaveRoom's cleanup
+   for a room that is no longer the global one. */
+function cleanupCreatePrev(prev, newCode) {
+  if (!prev) return;
+  if (prev.botMode) {
+    botMode = false; clearTimeout(botTimer);
+    try { localStorage.removeItem("thulla-bot-save"); } catch (e) {}
+    if (isProfileDirty()) syncProfileToCloud();
+    return;
+  }
+  if (prev.spectating) { spectating = false; return; }
+  if (prev.code && prev.code !== newCode) {
+    if (typeof expireMyPendingInvites === "function") expireMyPendingInvites(prev.code);
+    recordLeaveStats(prev.code, prev.room);
+    leftRoomCode = prev.code;
+    removePlayerFromRoom(prev.code, me.id, null);
+  }
+}
+function restoreCreatePrev(prev) {
+  invitedIds = prev.invitedIds || {};
+  if (prev.botMode) {
+    botMode = true; spectating = false;
+    roomCode = prev.code; room = prev.room; prevGameSnap = null;
+    renderRoom();
+    if (typeof scheduleBots === "function") scheduleBots();
+    return;
+  }
+  botMode = false; spectating = !!prev.spectating;
+  if (prev.code && prev.room) {
+    roomCode = prev.code; room = prev.room;
+    if (prev.spectating) {
+      // Re-subscribe as spectator via the normal watch path.
+      spectating = false; roomCode = null; room = null;
+      watchGame(prev.code);
+    } else enterRoom();
+    heartbeat();
+    return;
+  }
+  roomCode = null; room = null; show("home"); heartbeat();
+  if (typeof showNextInvite === "function") showNextInvite();
+}
 function createRoom() {
   if (!requireLogin()) return;
   if (OFFLINE || !navigator.onLine) { toast("Offline — multiplayer rooms need internet. Bot games are available."); return; }
@@ -25,10 +67,20 @@ function createRoom() {
       myUsername = me.username, myPhoto = me.photo || "";
   var gameType = window.selectedGameType || "thulla";
   var isPrivate = !!window.selectedPrivate;
-  if (roomCode || botMode || spectating) leaveRoom(true);
+  // Do NOT leave the current room/bot game yet: if creation fails or
+  // times out, the player goes back to exactly where they were. The
+  // previous membership is only dropped after the new room is claimed
+  // (cleanupCreatePrev), or immediately if they abandon the skeleton
+  // lobby (leaveRoom).
+  var prev = { code: roomCode, room: room, botMode: botMode,
+    spectating: spectating, invitedIds: invitedIds };
+  window._createPrev = prev;
+  if (roomUnsub) { roomUnsub(); roomUnsub = null; }
+  stopVoice();
   $("create-room").disabled = true;
   invitedIds = {};
   var token = (window._createToken = (window._createToken || 0) + 1);
+  prev.token = token;
   var tries = 0;
   function showSkeleton(code) {
     // Instant lobby (Kashif: click -> skeleton, processing in background).
@@ -37,8 +89,8 @@ function createRoom() {
     roomCode = code;
     room = { hostId: myId, hostName: myName, status: "lobby", private: isPrivate,
       gameType: gameType, bluffDecks: 1,
-      players: [{ id: myId, name: myName, username: myUsername, photo: myPhoto, joinedAt: Date.now() }],
-      game: null, chat: [], createdAt: Date.now(), updatedAt: Date.now() };
+      players: [{ id: myId, name: myName, username: myUsername, photo: myPhoto, joinedAt: serverNow() }],
+      game: null, chat: [], createdAt: serverNow(), updatedAt: serverNow() };
     window._creatingRoom = code;
     show("lobby"); renderRoom(); setRoomCreatingSkeleton(true);
   }
@@ -53,8 +105,8 @@ function createRoom() {
         if (doc.exists) throw new Error("code-taken");
         tx.set(ref, {
           hostId: myId, hostName: myName, status: "lobby", private: isPrivate, gameType: gameType, bluffDecks: 1,
-          players: [{ id: myId, name: myName, username: myUsername, photo: myPhoto, joinedAt: Date.now() }],
-          game: null, createdAt: Date.now(), updatedAt: Date.now()
+          players: [{ id: myId, name: myName, username: myUsername, photo: myPhoto, joinedAt: serverNow() }],
+          game: null, createdAt: serverNow(), updatedAt: serverNow()
         });
       });
     }).then(function () { return code; }).catch(function (e) {
@@ -63,28 +115,47 @@ function createRoom() {
     });
   };
   window._roomCreatedAt = Date.now();
-  attempt().then(function (createdCode) {
+  var attemptPromise = attempt();
+  var createTimedOut = false;
+  // Late claim after a timeout: remove the orphan membership so the
+  // player is not a ghost host in a room they were told failed.
+  attemptPromise.then(function (lateCode) {
+    if (createTimedOut) removePlayerFromRoom(lateCode, myId, null);
+  }).catch(function () {});
+  withTimeout(attemptPromise, 15000, "create-timeout").then(function (createdCode) {
       var cancelled = window._createToken !== token;
       if (window._creatingRoom === createdCode) window._creatingRoom = null;
       setRoomCreatingSkeleton(false);
       if (cancelled || epoch !== sessionEpoch || me.id !== myId) {
         // Left/logged out while creating: never resurrect into the room;
         // remove the just-claimed orphan membership.
+        if (window._createPrev === prev) { window._createPrev = null; cleanupCreatePrev(prev, createdCode); }
         if (roomCode === createdCode) { roomCode = null; room = null; }
         removePlayerFromRoom(createdCode, myId, null);
         return;
       }
+      if (window._createPrev === prev) window._createPrev = null;
+      cleanupCreatePrev(prev, createdCode);
       roomCode = createdCode;
       window._roomCreatedAt = Date.now(); enterRoom(); heartbeat();
       if (typeof showNextInvite === "function") showNextInvite();
     })
-    .catch(function () {
-      var cancelled = window._createToken !== token;
+    .catch(function (e) {
+      if (e && e.message === "create-timeout") {
+        createTimedOut = true;
+        window._createToken = (window._createToken || 0) + 1; // late claim = orphan, cleaned above
+      }
+      var cancelled = !createTimedOut && window._createToken !== token;
       window._creatingRoom = null; setRoomCreatingSkeleton(false);
-      if (cancelled || epoch !== sessionEpoch) return;
-      toast("Could not create room. Check internet.");
-      roomCode = null; room = null; show("home");
-      if (typeof showNextInvite === "function") showNextInvite();
+      if (cancelled || epoch !== sessionEpoch || me.id !== myId) {
+        if (window._createPrev === prev) { window._createPrev = null; cleanupCreatePrev(prev, null); }
+        return;
+      }
+      // Restore the room/bot game the player came from.
+      if (window._createPrev === prev) window._createPrev = null;
+      toast(e && e.message === "create-timeout"
+        ? "Room creation timed out. Check internet." : "Could not create room. Check internet.");
+      restoreCreatePrev(prev);
     })
     .finally(function () { busy.create = false; $("create-room").disabled = false; });
 }
@@ -97,85 +168,140 @@ function joinRoom(code, opts) {
   busy.join = true;
   var joinBtn = $("join-room"), joinBtnText = joinBtn ? joinBtn.textContent : "";
   if (joinBtn) { joinBtn.disabled = true; joinBtn.textContent = "Joining…"; }
+  window._joiningCode = code; renderRooms(); // Joining… skeleton on the list button too
+  var joinToken = (window._joinToken = (window._joinToken || 0) + 1);
   var epoch = sessionEpoch, myId = me.id, myName = me.name,
       myUsername = me.username, myPhoto = me.photo || "";
   var requestHostId = null; // set when the gate below turns Join into a request
   var ref;
   try { ref = db.collection("rooms").doc(code); }
-  catch (e) { busy.join = false; if (joinBtn) { joinBtn.disabled = false; joinBtn.textContent = joinBtnText; } toast("Could not join room."); return Promise.resolve(false); }
-  // Validate first: a wrong/full code must not kick us out of our current room.
-  return ref.get({ source: "server" }).then(function (pre) {
+  catch (e) {
+    busy.join = false; window._joiningCode = null; renderRooms();
+    if (joinBtn) { joinBtn.disabled = false; joinBtn.textContent = joinBtnText; }
+    toast("Could not join room."); return Promise.resolve(false);
+  }
+  // Validate first (cache-first read is fine: the transaction below is
+  // authoritative). The previous room/bot game is only left AFTER the
+  // join transaction succeeds, so a failed join loses nothing.
+  return withTimeout(ref.get(), 12000, "join-timeout").then(function (pre) {
     if (!pre.exists) throw new Error("Room not found. Check the code.");
     var pr = pre.data(), pp = pr.players || [];
+    if (pr.type === "dm") throw new Error("Room not found. Check the code.");
     if (!pp.some(function (x) { return x.id === myId; })) {
       if (pr.status !== "lobby" && pr.status !== "finished") throw new Error("Game already started in this room.");
       if (pp.length >= 8) throw new Error("Room is full (8 players).");
     }
     if (epoch !== sessionEpoch || me.id !== myId) throw new Error("session-changed");
     /* Direct-join gate (Kashif): a private room, or a room whose host
-       is offline (closed the app/Chrome), can NOT be joined directly —
-       Join turns into a join request the host must accept. Members
-       rejoining, host-invited guests and accepted requests pass. */
+       is not present IN that room (offline, at home, in bots, or in
+       another room), can NOT be joined directly — Join turns into a
+       join request the host must accept. Members rejoining,
+       host-invited guests and accepted requests pass. The transaction
+       rechecks host presence on the server, so no serial pre-read of
+       the host document is needed here. */
     var alreadyMember = pp.some(function (x) { return x.id === myId; });
     var permitted = alreadyMember || pr.hostId === myId ||
       !!(opts && (opts.viaInvite || opts.viaRequest));
     requestHostId = pr.hostId;
-    function proceedJoin() {
-    if (!opts || !opts.skipConfirm) {
-      if (botMode && !confirm("Leave the bot game and join this room?")) throw new Error("join-cancelled");
-      if (!botMode && !spectating && roomCode && roomCode !== code &&
-          !confirm("Leave your current room and join this room?")) throw new Error("join-cancelled");
+    if (!permitted && (pr.private || !hostPresentForJoin(pr.hostId, code, pr))) {
+      sendJoinRequest(code, pr.hostId, pr.private
+        ? (hostIsOffline(pr.hostId) ? "This is a private room and the host is offline." : "This is a private room.")
+        : hostIsOffline(pr.hostId) ? "The host is offline." : "The host is not in the room right now.");
+      return false;
     }
-    if (botMode || spectating || (roomCode && roomCode !== code)) leaveRoom(true);
-    return db.runTransaction(function (tx) {
-    return tx.get(ref).then(function (doc) {
-      if (!doc.exists) throw new Error("Room not found. Check the code.");
-      var r = doc.data();
-      var players = r.players || [];
-      if (players.some(function (p) { return p.id === myId; })) return; // rejoin own room
-      if (!permitted && r.private) throw new Error("request-required"); // became private meanwhile
-      // Finished room: new friend joins for the next game; host Play Again
-      // deals them in (playAgain reads r.players). Only a live game blocks.
-      if (r.status !== "lobby" && r.status !== "finished") throw new Error("Game already started in this room.");
-      if (players.length >= 8) throw new Error("Room is full (8 players).");
-      players.push({ id: myId, name: myName, username: myUsername, photo: myPhoto, joinedAt: Date.now() });
-      tx.update(ref, { players: players, updatedAt: Date.now() });
+    if (!opts || !opts.skipConfirm) {
+      if (botMode && !confirm("Leave the bot game and join this room?")) {
+        if (opts) opts.cancelled = true;
+        throw new Error("join-cancelled");
+      }
+      if (!botMode && !spectating && roomCode && roomCode !== code &&
+          !confirm("Leave your current room and join this room?")) {
+        if (opts) opts.cancelled = true;
+        throw new Error("join-cancelled");
+      }
+    }
+    var hadPrev = botMode || spectating || (roomCode && roomCode !== code);
+    var txPromise = db.runTransaction(function (tx) {
+      return tx.get(ref).then(function (doc) {
+        if (!doc.exists) throw new Error("Room not found. Check the code.");
+        var r = doc.data();
+        var players = r.players || [];
+        if (players.some(function (p) { return p.id === myId; })) return; // rejoin own room
+        function requestRequired() {
+          var err = new Error("request-required");
+          err.hostId = r.hostId;
+          return err;
+        }
+        if (!permitted && r.private) throw requestRequired(); // became private meanwhile
+        // Finished room: new friend joins for the next game; host Play Again
+        // deals them in (playAgain reads r.players). Only a live game blocks.
+        if (r.status !== "lobby" && r.status !== "finished") throw new Error("Game already started in this room.");
+        if (players.length >= 8) throw new Error("Room is full (8 players).");
+        function addMe() {
+          players.push({ id: myId, name: myName, username: myUsername, photo: myPhoto, joinedAt: serverNow() });
+          tx.update(ref, { players: players, updatedAt: serverNow() });
+        }
+        if (permitted || r.hostId === myId) { addMe(); return; }
+        // Server recheck: host must still be present in THIS room at
+        // join time (they may have left/closed between list and tap).
+        return tx.get(db.collection("players").doc(r.hostId)).then(function (hdoc) {
+          var h = hdoc.exists ? hdoc.data() : null;
+          var hostFresh = h && isFreshOnline(cappedOnlineAt(r.hostId, h.onlineAt));
+          var present = hostFresh && h.room === code;
+          if (!present && hostFresh && !h.room) {
+            // Seconds-old room: host heartbeat room field may not have
+            // landed yet. A host in a DIFFERENT room never passes.
+            var hostJoined = 0;
+            players.forEach(function (p) { if (p.id === r.hostId) hostJoined = tsMs(p.joinedAt); });
+            var newest = Math.max(tsMs(r.createdAt), hostJoined);
+            present = newest > 0 && Math.abs(serverNow() - newest) < 20000;
+          }
+          if (!present) throw requestRequired();
+          addMe();
+        });
+      });
     });
+    var joinTimedOut = false;
+    // Late transaction after a timeout: undo the membership unless the
+    // player has since started another join (which decides for itself).
+    txPromise.then(function () {
+      if (joinTimedOut && window._joinToken === joinToken && roomCode !== code)
+        removePlayerFromRoom(code, myId, null);
+    }).catch(function () {});
+    return withTimeout(txPromise, 15000, "join-timeout").catch(function (e) {
+      if (e && e.message === "join-timeout") joinTimedOut = true;
+      throw e;
     }).then(function () {
       if (epoch !== sessionEpoch || me.id !== myId) {
         removePlayerFromRoom(code, myId, null); // stale session: undo membership
-        return;
+        return false;
       }
-      roomCode = code; enterRoom(); heartbeat(); return true;
+      if (hadPrev) {
+        window._suppressInvitePop = true;
+        leaveRoom(true);
+        window._suppressInvitePop = false;
+      }
+      roomCode = code; enterRoom(); heartbeat();
+      if (typeof showNextInvite === "function") showNextInvite();
+      return true;
     });
-    }
-    if (!permitted && (pr.private || hostIsOffline(pr.hostId))) {
-      sendJoinRequest(code, pr.hostId, pr.private
-        ? (hostIsOffline(pr.hostId) ? "This is a private room and the host is offline." : "This is a private room.")
-        : "The host is offline.");
-      return false;
-    }
-    if (!permitted && pr.hostId) {
-      // Local presence may lag the host closing the app: verify on the
-      // server before letting a direct Join through.
-      return db.collection("players").doc(pr.hostId).get({ source: "server" }).then(function (hdoc) {
-        if (epoch !== sessionEpoch || me.id !== myId) return false;
-        var hostOnline = hdoc.exists && isFreshOnline(cappedOnlineAt(pr.hostId, hdoc.data().onlineAt));
-        if (!hostOnline) { sendJoinRequest(code, pr.hostId, "The host is offline."); return false; }
-        return proceedJoin();
-      }).catch(function () { return proceedJoin(); }); // read failed: local presence said online
-    }
-    return proceedJoin();
   }).catch(function (e) {
       if (e && e.message === "request-required") {
-        sendJoinRequest(code, requestHostId, "This is a private room.");
+        sendJoinRequest(code, e.hostId || requestHostId, "The host is not in the room right now.");
         return false;
       }
       if (e && (e.message === "join-cancelled" || e.message === "session-changed")) return false;
       if (epoch !== sessionEpoch) return false;
-      toast(e.message || "Could not join room."); return false;
+      toast(e && e.message === "join-timeout" ? "Joining timed out. Check internet and try again."
+        : (e && e.message) || "Could not join room.");
+      return false;
     })
-    .finally(function () { busy.join = false; if (joinBtn) { joinBtn.disabled = false; joinBtn.textContent = joinBtnText; } });
+    .finally(function () {
+      busy.join = false;
+      if (window._joiningCode === code) window._joiningCode = null;
+      renderRooms();
+      if (joinBtn) { joinBtn.disabled = false; joinBtn.textContent = joinBtnText; }
+    });
 }
 function enterRoom() {
   if (leftRoomCode === roomCode) leftRoomCode = null; // explicit (re)entry
@@ -226,13 +352,21 @@ function enterRoom() {
         JSON.stringify(fresh.players || []) === JSON.stringify(room.players || []) &&
         (fresh.bluffDecks || 1) === (room.bluffDecks || 1) &&
         fresh.hostId === room.hostId) {
-      room.emoji = fresh.emoji; room.chat = fresh.chat;
+      room.emoji = fresh.emoji;
+      var _pendKeep = (room.chat || []).filter(function (m) { return m.pending; });
+      room.chat = fresh.chat;
+      if (_pendKeep.length) {
+        var _knownC = {};
+        (room.chat || []).forEach(function (m) { _knownC[m.from + "|" + m.at + "|" + m.text] = true; });
+        _pendKeep = _pendKeep.filter(function (m) { return !_knownC[m.from + "|" + m.at + "|" + m.text]; });
+        if (_pendKeep.length) room.chat = (room.chat || []).concat(_pendKeep).slice(-30);
+      }
       room.updatedAt = fresh.updatedAt; room.hostName = fresh.hostName;
       room.private = fresh.private; room.gameType = fresh.gameType;
       wireEmojiChat(); renderChat();
       if (room.emoji && room.emoji.at > lastEmojiAt) {
         lastEmojiAt = room.emoji.at;
-        var _eAge = Date.now() - room.emoji.at;
+        var _eAge = serverNow() - room.emoji.at;
         if (room.emoji.from !== me.id && _eAge >= -5000 && _eAge < 10000)
           showFloatEmoji(room.emoji.emoji, room.emoji.name);
       }
@@ -264,8 +398,8 @@ function removePlayerFromRoom(code, pid, expectedVersion) {
         // Turn player's own recent chat/emoji = present, even though it
         // does not change game version. Others' chat does not block.
         var lastChat = (r.chat || []).filter(function (m) { return m.from === pid; }).pop();
-        var chatAge = lastChat ? Date.now() - (lastChat.at || 0) : Infinity;
-        var emojiAge = (r.emoji && r.emoji.from === pid) ? Date.now() - (r.emoji.at || 0) : Infinity;
+        var chatAge = lastChat ? serverNow() - (lastChat.at || 0) : Infinity;
+        var emojiAge = (r.emoji && r.emoji.from === pid) ? serverNow() - (r.emoji.at || 0) : Infinity;
         if ((chatAge >= 0 && chatAge < 60000) || (emojiAge >= 0 && emojiAge < 60000)) return;
       }
       removed = (r.players || []).some(function (p) { return p.id === pid; });
@@ -276,7 +410,7 @@ function removePlayerFromRoom(code, pid, expectedVersion) {
       // enforced by the away timers before this is called.
       var players = (r.players || []).filter(function (p) { return p.id !== pid; });
       if (!players.length) { tx.delete(ref); return; }
-      var upd = { players: players, updatedAt: Date.now() };
+      var upd = { players: players, updatedAt: serverNow() };
       if (r.hostId === pid) { upd.hostId = players[0].id; upd.hostName = players[0].name; }
       if (r.game && r.status === "playing") {
         var game = JSON.parse(JSON.stringify(r.game));
@@ -288,9 +422,44 @@ function removePlayerFromRoom(code, pid, expectedVersion) {
     });
   }).then(function () { return removed; }).catch(function () { return false; });
 }
+/* Leaving a running game counts as Bhabhi/last for the leaver (they
+   never see the result screen; away auto-removal by others does not
+   run this path). Recorded exactly once per leave, for BOTH the unsafe
+   leaver and the already-safe leaver (keeps their finish points). */
+function recordLeaveStats(code, roomObj) {
+  if (!code || !roomObj || roomObj.status !== "playing" || !roomObj.game ||
+      roomObj.game.status !== "playing") return;
+  var meG = (roomObj.game.players || []).find(function (p) { return p.id === me.id; });
+  if (!meG || meG.left || (roomObj.game.leftOrder || []).indexOf(me.id) !== -1) return;
+  var recKey = "thulla-leave-recorded-" + (me.username || me.id) + "-" + code + "-" + roomObj.game.version;
+  var already = false;
+  try { already = !!localStorage.getItem(recKey); if (!already) localStorage.setItem(recKey, "1"); } catch (e) {}
+  if (already) return;
+  var st = botStats();
+  st.games = (st.games || 0) + 1;
+  var _pendingWin = roomObj.game.pendingWin === me.id && (meG.hand || []).length === 0;
+  if (meG.out || _pendingWin) {
+    if ((meG.finish || 0) === 1 || (roomObj.game.finishOrder || [])[0] === me.id ||
+        (_pendingWin && !(roomObj.game.finishOrder || []).length)) {
+      st.wins = (st.wins || 0) + 1; st.points = (st.points || 0) + 50;
+    } else st.points = (st.points || 0) + 20;
+  } else st.bhabhi = (st.bhabhi || 0) + 1;
+  st.updatedAt = serverNow(); saveStats(st); markProfileDirty();
+  syncProfileToCloud(); renderStats();
+}
 function leaveRoom(removeMe) {
   if (removeMe && roomCode && typeof expireMyPendingInvites === "function") expireMyPendingInvites(roomCode);
-  if (window._creatingRoom) { window._createToken = (window._createToken || 0) + 1; window._creatingRoom = null; setRoomCreatingSkeleton(false); }
+  if (window._creatingRoom) {
+    window._createToken = (window._createToken || 0) + 1;
+    window._creatingRoom = null; setRoomCreatingSkeleton(false);
+    // Abandoning the skeleton lobby also abandons the room/bot game
+    // creation was deferred from: drop that membership now so it does
+    // not linger as a ghost.
+    if (window._createPrev) {
+      var cp = window._createPrev; window._createPrev = null;
+      cleanupCreatePrev(cp, roomCode);
+    }
+  }
   lastEmojiAt = 0; lastChatKey = "";
   window._backLeaveArmed = false; window._backLeaveArmedFor = null;
   if (window._backLeaveTimer) { clearTimeout(window._backLeaveTimer); window._backLeaveTimer = null; }
@@ -309,32 +478,7 @@ function leaveRoom(removeMe) {
     heartbeat(); show("home"); showNextInvite(); return;
   }
   var code = roomCode;
-  // Leaving a running game counts as Bhabhi/last for the leaver (they never
-  // see the result screen, so record it here; away auto-removal by others
-  // does not run this path). Safe/finished players are not counted.
-  if (removeMe && code && room && room.status === "playing" && room.game &&
-      room.game.status === "playing" && !spectating) {
-    var _meG = (room.game.players || []).find(function (p) { return p.id === me.id; });
-    if (_meG && !_meG.left && (room.game.leftOrder || []).indexOf(me.id) === -1) {
-      // Record exactly once per leave (dedupe key), for BOTH the unsafe
-      // leaver (counts Bhabhi/last) and the already-safe leaver (keeps
-      // their finish points instead of losing them by leaving early).
-      var _recKey = "thulla-leave-recorded-" + (me.username || me.id) + "-" + code + "-" + room.game.version;
-      var _already = false;
-      try { _already = !!localStorage.getItem(_recKey); if (!_already) localStorage.setItem(_recKey, "1"); } catch (e) {}
-      if (!_already) {
-        var _st = botStats();
-        _st.games = (_st.games || 0) + 1;
-        if (_meG.out) {
-          if ((_meG.finish || 0) === 1 || room.game.finishOrder[0] === me.id) {
-            _st.wins = (_st.wins || 0) + 1; _st.points = (_st.points || 0) + 50;
-          } else _st.points = (_st.points || 0) + 20;
-        } else _st.bhabhi = (_st.bhabhi || 0) + 1;
-        _st.updatedAt = Date.now(); saveStats(_st); markProfileDirty();
-        syncProfileToCloud(); renderStats();
-      }
-    }
-  }
+  if (removeMe && !spectating) recordLeaveStats(code, room);
   if (removeMe && code) leftRoomCode = code; // intentional: no lobby auto-rejoin
   if (roomUnsub) { roomUnsub(); roomUnsub = null; }
   roomCode = null; room = null; invitedIds = {}; prevGameSnap = null;
@@ -384,7 +528,7 @@ function sendEmoji(emoji) {
   showFloatEmoji(emoji, me.name);
   if (botMode || !roomCode) return;
   db.collection("rooms").doc(roomCode)
-    .update({ emoji: { from: me.id, name: me.name, emoji: emoji, at: Date.now() }, updatedAt: Date.now() })
+    .update({ emoji: { from: me.id, name: me.name, emoji: emoji, at: serverNow() }, updatedAt: serverNow() })
     .catch(function () {});
 }
 var lastChatSentAt = 0;
@@ -403,13 +547,13 @@ function sendChat(where) {
   var text = input.value.trim().slice(0, 200);
   if (!text) return;
   input.value = "";
-  var msg = { from: me.id, name: me.name, text: text, at: Date.now() };
+  var msg = { from: me.id, name: me.name, text: text, at: serverNow() };
   if (botMode) {
     room.chat = (room.chat || []).concat([msg]).slice(-30);
     renderChat();
     setTimeout(function () {
       room.chat = room.chat.concat([{ from: "bot1", name: BOT_NAMES[0],
-        text: "Nice move! 😄", at: Date.now() }]).slice(-30);
+        text: "Nice move! 😄", at: serverNow() }]).slice(-30);
       renderChat();
     }, 1200);
     return;
@@ -425,7 +569,7 @@ function sendChat(where) {
     return tx.get(ref).then(function (doc) {
       if (!doc.exists) throw new Error("room-missing");
       var chat = ((doc.data() || {}).chat || []).concat([msg]).slice(-30);
-      tx.update(ref, { chat: chat, updatedAt: Date.now() });
+      tx.update(ref, { chat: chat, updatedAt: serverNow() });
     });
     });
   }).catch(function (err) {
@@ -484,13 +628,13 @@ function renderRoom() {
   wireEmojiChat(); renderChat();
   if (room.emoji && room.emoji.at > lastEmojiAt) {
     lastEmojiAt = room.emoji.at;
-    var _emojiAge = Date.now() - room.emoji.at;
+    var _emojiAge = serverNow() - room.emoji.at;
     if (room.emoji.from !== me.id && _emojiAge >= -5000 && _emojiAge < 10000)
       showFloatEmoji(room.emoji.emoji, room.emoji.name);
   }
   if (room.status === "lobby") {
     show("lobby");
-    $("lobby-code").textContent = (window._creatingRoom ? "••••••" : roomCode) + "  •  " + (room.gameType === "bluff" ? "🃏 Bluff" : "♠ Thulla") + (room.private ? "  •  🔒 Private" : "  •  🌐 Open");
+    $("lobby-code").textContent = roomCode + (window._creatingRoom ? " (creating…)" : "") + "  •  " + (room.gameType === "bluff" ? "🃏 Bluff" : "♠ Thulla") + (room.private ? "  •  🔒 Private" : "  •  🌐 Open");
     $("lobby-count").textContent = room.players.length;
     $("lobby-players").innerHTML = room.players.map(function (p, pIdx) {
       var info = playerInfo(p.id, p);
@@ -534,8 +678,8 @@ function renderRoom() {
           var ps = r.players || [];
           if (ps.some(function (p) { return p.id === me.id; })) return;
           if (ps.length >= 8) return; // room cap also applies to auto-rejoin
-          ps.push({ id: me.id, name: me.name, username: me.username, photo: me.photo || "", joinedAt: Date.now() });
-          tx.update(ref, { players: ps, updatedAt: Date.now() });
+          ps.push({ id: me.id, name: me.name, username: me.username, photo: me.photo || "", joinedAt: serverNow() });
+          tx.update(ref, { players: ps, updatedAt: serverNow() });
         });
       }).then(function () { pollRoom(); }).catch(function () {}).finally(function () { window._rejoining = false; });
     }
@@ -556,12 +700,26 @@ function renderRoom() {
    deterministic present player runs the transaction; rechecked inside. */
 function maybeTransferFinishedHost() {
   if (!room || room.status !== "finished" || !roomCode || botMode || spectating) return;
-  if (isHost()) return;
+  if (isHost()) { window._finishedHostGoneSince = 0; return; }
   var hostPresent = playerPresentInRoom({ id: room.hostId }, roomCode);
-  var touchedAgo = Date.now() - (room.updatedAt || room.createdAt || 0);
-  if (hostPresent || !(touchedAgo > 60000)) return;
-  if (!hostOfflineLong(room, room.updatedAt || room.createdAt || 0, Date.now()) &&
-      !(touchedAgo > 2 * 60 * 1000)) return;
+  if (hostPresent) { window._finishedHostGoneSince = 0; return; }
+  // Definitive evidence (clean close onlineAt 0, or online in another
+  // room) transfers after 30s continuously gone, regardless of room
+  // activity. Mere heartbeat staleness keeps the slower thresholds.
+  var hostPlayer = (room.players || []).find(function (p) { return p.id === room.hostId; }) || { id: room.hostId };
+  var info = (window.playersDir || {})[room.hostId];
+  var definitive = !!info && (!tsMs(info.onlineAt) ||
+    (isFreshOnline(info.onlineAt) && info.room && info.room !== roomCode));
+  var touchedAgo = roomAgeMs(roomCode, room.updatedAt || room.createdAt);
+  if (definitive) {
+    if (!window._finishedHostGoneSince) window._finishedHostGoneSince = Date.now();
+    if (Date.now() - window._finishedHostGoneSince < 30000) return;
+  } else {
+    window._finishedHostGoneSince = 0;
+    if (!(touchedAgo > 60000)) return;
+    if (!hostOfflineLong({ hostId: room.hostId, code: roomCode }, room.updatedAt || room.createdAt, serverNow()) &&
+        !(touchedAgo > 2 * 60 * 1000)) return;
+  }
   var present = (room.players || []).filter(function (p) { return playerPresentInRoom(p, roomCode); })
     .map(function (p) { return p.id; }).sort();
   if (!present.length || present[0] !== me.id) return;
@@ -573,8 +731,9 @@ function maybeTransferFinishedHost() {
       if (!doc.exists) return;
       var r = doc.data();
       if (r.status !== "finished" || r.hostId !== oldHost) return;
+      if (playerPresentInRoom({ id: oldHost }, code)) return; // host came back
       if (!(r.players || []).some(function (p) { return p.id === me.id; })) return;
-      tx.update(ref, { hostId: me.id, hostName: me.name, updatedAt: Date.now() });
+      tx.update(ref, { hostId: me.id, hostName: me.name, updatedAt: serverNow() });
     });
   }).then(function () { if (roomCode === code) pollRoom(); }).catch(function () {});
 }
@@ -586,7 +745,7 @@ function startGame() {
   var code = roomCode, ref = db.collection("rooms").doc(code);
   // Transaction: a plain get-then-update could deal in a player who left
   // (or miss one who just joined) between the read and the write.
-  db.runTransaction(function (tx) {
+  withTimeout(db.runTransaction(function (tx) {
     return tx.get(ref).then(function (doc) {
       if (!doc.exists) throw new Error("Room closed");
       var r = doc.data();
@@ -595,11 +754,12 @@ function startGame() {
       if ((r.players || []).length < 2) throw new Error((r.gameType === "bluff" ? "Bluff" : "Thulla") + " needs at least 2 players — wait for 1 more");
       var game = (r.gameType === "bluff") ? E.startBluff(r.players, r.bluffDecks === 2 ? 2 : 1) : E.startGame(r.players);
       if (r.game && game.version <= r.game.version) game.version = r.game.version + 1000;
-      tx.update(ref, { status: "playing", game: game, updatedAt: Date.now() });
+      tx.update(ref, { status: "playing", game: game, updatedAt: serverNow() });
     });
-  }).catch(function (e) {
+  }), 15000, "start-timeout").catch(function (e) {
     if (e && e.message === "already-started") { pollRoom(); return; }
-    toast((e && e.message) || "Could not start. Check internet.");
+    toast(e && e.message === "start-timeout" ? "Start timed out. Check internet."
+      : (e && e.message) || "Could not start. Check internet.");
     if (roomCode === code) pollRoom();
   }).finally(function () {
     busy.start = false;
@@ -616,7 +776,7 @@ function playAgain() {
   busy.playAgain = true;
   prevGameSnap = null;
   var code = roomCode, ref = db.collection("rooms").doc(code);
-  db.runTransaction(function (tx) {
+  withTimeout(db.runTransaction(function (tx) {
     return tx.get(ref).then(function (doc) {
       if (!doc.exists) throw new Error("Room closed");
       var r = doc.data();
@@ -625,11 +785,12 @@ function playAgain() {
       if ((r.players || []).length < 2) throw new Error("At least 2 players are needed to play again");
       var game = (r.gameType === "bluff") ? E.startBluff(r.players, r.bluffDecks === 2 ? 2 : 1) : E.startGame(r.players);
       if (r.game && game.version <= r.game.version) game.version = r.game.version + 1000;
-      tx.update(ref, { status: "playing", game: game, updatedAt: Date.now() });
+      tx.update(ref, { status: "playing", game: game, updatedAt: serverNow() });
     });
-  }).catch(function (e) {
+  }), 15000, "restart-timeout").catch(function (e) {
     if (e && e.message === "already-started") { pollRoom(); return; }
-    toast((e && e.message) || "Could not restart. Check internet.");
+    toast(e && e.message === "restart-timeout" ? "Restart timed out. Check internet."
+      : (e && e.message) || "Could not restart. Check internet.");
     if (roomCode === code) pollRoom();
   }).finally(function () { busy.playAgain = false; });
 }

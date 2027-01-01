@@ -19,12 +19,35 @@ function botObserveThulla(prev, next, pid, card) {
   if (prev.trick.length && suit !== E.suitOf(prev.trick[0].card)) {
     (mem.voids[pid] = mem.voids[pid] || {})[E.suitOf(prev.trick[0].card)] = true;
   }
-  if ((next.event || "").indexOf("Thulla!") !== 0) return;
-  var cards = prev.trick.map(function (t) { return t.card; }).concat(card);
-  next.players.forEach(function (p) {
-    if (p.hand.indexOf(cards[0]) === -1) return;
-    mem.known[p.id] = (mem.known[p.id] || []).concat(cards);
-    cards.forEach(function (c) { if (mem.voids[p.id]) delete mem.voids[p.id][E.suitOf(c)]; });
+  // Bug 35: a leader who drew a waste card holds an unknown card, so
+  // every remembered void for them is stale — clear it.
+  if ((next.event || "").indexOf("cannot leave yet") !== -1) {
+    var drawer = next.players[next.turn];
+    if (drawer) delete mem.voids[drawer.id];
+  }
+  if ((next.event || "").indexOf("Thulla!") === 0) {
+    var cards = prev.trick.map(function (t) { return t.card; }).concat(card);
+    next.players.forEach(function (p) {
+      if (p.hand.indexOf(cards[0]) === -1) return;
+      mem.known[p.id] = (mem.known[p.id] || []).concat(cards);
+      cards.forEach(function (c) { if (mem.voids[p.id]) delete mem.voids[p.id][E.suitOf(c)]; });
+    });
+  }
+  // Bug 35 cleanup: known cards must still be in that player's hand —
+  // drop duplicates, cards now in the waste/on the table, and any
+  // excess over the player's actual hand size.
+  var wasteSet = {}; (next.waste || []).forEach(function (c) { wasteSet[c] = true; });
+  var trickSet = {}; (next.trick || []).forEach(function (t) { trickSet[t.card] = true; });
+  Object.keys(mem.known).forEach(function (who) {
+    var holder = next.players.find(function (p) { return p.id === who; });
+    if (!holder || holder.out) { delete mem.known[who]; return; }
+    var seenK = {};
+    mem.known[who] = mem.known[who].filter(function (c) {
+      if (seenK[c] || wasteSet[c] || trickSet[c]) return false;
+      seenK[c] = true; return true;
+    });
+    if (mem.known[who].length > holder.hand.length)
+      mem.known[who] = holder.hand.length ? mem.known[who].slice(-holder.hand.length) : [];
   });
 }
 
@@ -127,11 +150,14 @@ function botSampleWorld(game, pid) {
   return world;
 }
 
-/* Play a sampled world to the end. Returns a penalty: 0 is best, 1 is Bhabhi. */
-function botRollout(world, pid, card) {
+/* Play a sampled world to the end. Returns a penalty: 0 is best, 1 is
+   Bhabhi, or null if the slice deadline passed (partial sample dropped
+   so it cannot bias the averages). */
+function botRollout(world, pid, card, deadline) {
   var me0 = world.players.find(function (p) { return p.id === pid; });
   var voids = {}, move = card, actor = pid;
   for (var step = 0; step < 300; step++) {
+    if (deadline && step % 24 === 23 && Date.now() >= deadline) return null;
     var led = world.trick.length ? E.suitOf(world.trick[0].card) : null;
     if (led && E.suitOf(move) !== led) (voids[actor] = voids[actor] || {})[led] = true;
     var size = world.trick.length;
@@ -151,26 +177,52 @@ function botRollout(world, pid, card) {
   return Math.min(0.9, 0.3 + me0.hand.length / 40);
 }
 
-/* Hard: simulate many possible deals and keep the card that loses least often. */
-function botThullaHard(game, pid) {
+/* Hard: simulate many possible deals and keep the card that loses least
+   often. Bug 31: this used to run ~150ms in one synchronous block,
+   freezing the UI (taps/animations) on every hard-bot turn. The work
+   is now a resumable state machine: step() runs one short slice
+   (~12ms) and the caller yields with setTimeout between slices, so
+   the same total thinking happens without ever blocking the UI. */
+function botThullaHardState(game, pid) {
   var legal = E.legalCards(game, pid);
-  if (legal.length < 2) return legal[0] || null;
-  var base = botThullaSmart(game, pid, (game.botMem || {}).voids || {});
-  var totals = legal.map(function (c) { return c === base ? -0.5 : 0; });
-  var counts = legal.map(function () { return 0; });
-  var end = Date.now() + (window.botThinkMs || 150);
-  // Deadline checked inside the sample too (was: 4 forced full samples,
-  // up to ~600ms synchronous UI block on slow phones). Averages keep a
-  // partial final sample fair.
-  for (var s = 0; s < 160 && (s < 1 || Date.now() < end); s++) {
-    var world = botSampleWorld(game, pid);
-    for (var i = 0; i < legal.length; i++) {
-      if (s >= 1 && Date.now() >= end) break;
-      totals[i] += botRollout(botClone(world), pid, legal[i]); counts[i]++;
+  var base = legal.length > 1 ? botThullaSmart(game, pid, (game.botMem || {}).voids || {}) : legal[0];
+  return {
+    game: game, pid: pid, legal: legal, base: base,
+    totals: legal.map(function (c) { return c === base ? -0.5 : 0; }),
+    counts: legal.map(function () { return 0; }),
+    sample: 0, cardIdx: 0, world: null,
+    endAt: Date.now() + (window.botThinkMs || 140)
+  };
+}
+function botThullaHardStep(st, sliceMs) {
+  if (st.legal.length < 2) return true;
+  var sliceEnd = Date.now() + (sliceMs || 12);
+  while (st.sample < 160 && Date.now() < st.endAt) {
+    if (!st.world) { st.world = botSampleWorld(st.game, st.pid); st.cardIdx = 0; }
+    while (st.cardIdx < st.legal.length) {
+      if (Date.now() >= sliceEnd) return false; // yield to the UI
+      var r = botRollout(botClone(st.world), st.pid, st.legal[st.cardIdx],
+        Math.min(sliceEnd + 4, st.endAt + 4));
+      if (r === null) return false; // slice over mid-rollout; retry this card next slice
+      st.totals[st.cardIdx] += r; st.counts[st.cardIdx]++; st.cardIdx++;
     }
+    st.world = null; st.sample++;
+    if (Date.now() >= sliceEnd) return false;
   }
-  var avgs = totals.map(function (t, i) { return counts[i] ? t / counts[i] : t; });
-  return legal[avgs.indexOf(Math.min.apply(null, avgs))];
+  return true;
+}
+function botThullaHardResult(st) {
+  if (st.legal.length < 2) return st.legal[0] || null;
+  var avgs = st.totals.map(function (t, i) { return st.counts[i] ? t / st.counts[i] : (st.legal[i] === st.base ? -0.5 : 0.5); });
+  return st.legal[avgs.indexOf(Math.min.apply(null, avgs))];
+}
+function botThullaHard(game, pid) {
+  // Synchronous fallback (tests / non-UI callers): same slices, no yield,
+  // but a smaller total budget so it can never block for ~150ms.
+  var st = botThullaHardState(game, pid);
+  st.endAt = Date.now() + Math.min(window.botThinkMs || 140, 60);
+  while (!botThullaHardStep(st, 60)) { /* bounded by endAt */ }
+  return botThullaHardResult(st);
 }
 
 function botChoose(game, pid) {
@@ -181,13 +233,29 @@ function botChoose(game, pid) {
   if (level === "easy") return Math.random() < 0.45 ? botRandom(legal) : botThullaSmart(game, pid, null);
   return Math.random() < 0.08 ? botRandom(legal) : botThullaSmart(game, pid, null);
 }
+/* Async choose for the live bot scheduler: hard thinking is chunked
+   across setTimeout slices so the UI stays responsive. cb(card) may
+   be called with null if the game moved on while thinking. */
+function botChooseAsync(game, pid, cb) {
+  if ((window.botLevel || "medium") !== "hard" || !game || game.type === "bluff") {
+    cb(botChoose(game, pid)); return;
+  }
+  var st = botThullaHardState(game, pid);
+  if (st.legal.length < 2) { cb(st.legal[0] || null); return; }
+  (function slice() {
+    var done;
+    try { done = botThullaHardStep(st, 10); } catch (e) { cb(st.base); return; }
+    if (done) cb(botThullaHardResult(st));
+    else setTimeout(slice, 0);
+  })();
+}
 
 /* Bluff: remember own thrown cards, shown cards and each player's record. */
 function botObserveBluff(prev, next, action, pid, cards) {
   var mem = botMemory(next);
   function add(map, who, rank, n) {
     var m = map[who] = map[who] || {};
-    m[rank] = (m[rank] || 0) + n;
+    m[rank] = Math.min(4 * (next.decks || 1), (m[rank] || 0) + n);
   }
   var added = action === "play" ? cards.length : 0;
   if (action !== "challenge" && prev.pile.length && next.pile.length < prev.pile.length + added) {
@@ -199,10 +267,28 @@ function botObserveBluff(prev, next, action, pid, cards) {
   }
   if (action === "play") {
     mem.thrown[pid] = (mem.thrown[pid] || []).concat(cards);
-    // Any of the player's known cards may have just left the hand.
+    // Bug 35: seen cards are only stale in total, not per rank — the
+    // old code subtracted the full play size from EVERY rank, wiping
+    // correct memory (K:2,Q:1 -> K:1,Q:0 after one card). Now cap the
+    // total known cards at the player's remaining hand size, trimming
+    // the largest rank counts first, and cap each rank at the number
+    // of copies that exist.
+    var holder = next.players.find(function (p) { return p.id === pid; });
+    var handSize = holder ? holder.hand.length : 0;
+    var copies = 4 * (next.decks || 1);
     Object.keys(mem.seen).forEach(function (viewer) {
       var m = mem.seen[viewer][pid] || {};
-      Object.keys(m).forEach(function (r) { m[r] = Math.max(0, m[r] - cards.length); });
+      Object.keys(m).forEach(function (r) {
+        m[r] = Math.min(m[r], copies);
+        if (m[r] <= 0) delete m[r];
+      });
+      var totalSeen = Object.keys(m).reduce(function (s, r) { return s + m[r]; }, 0);
+      while (totalSeen > handSize) {
+        var biggest = Object.keys(m).sort(function (a, b) { return m[b] - m[a]; })[0];
+        if (!biggest) break;
+        m[biggest]--; totalSeen--;
+        if (m[biggest] <= 0) delete m[biggest];
+      }
     });
   } else if (action === "challenge" && prev.lastPlay && next.revealed) {
     var lp = prev.lastPlay, rev = next.revealed;
@@ -216,7 +302,10 @@ function botObserveBluff(prev, next, action, pid, cards) {
       else mine = mine.length ? mine : lp.cards.slice();
       var seen = mem.seen[v.id] = mem.seen[v.id] || {};
       seen[picker] = seen[picker] || {};
-      mine.forEach(function (c) { var r = E.rankOf(c); seen[picker][r] = (seen[picker][r] || 0) + 1; });
+      // Cap at the copies that exist: re-picked-up cards must not be
+      // counted twice and push accounted copies past the deck (bug 35).
+      mine.forEach(function (c) { var r = E.rankOf(c);
+        seen[picker][r] = Math.min(4 * (next.decks || 1), (seen[picker][r] || 0) + 1); });
     });
     mem.thrown = {};
   }
@@ -233,7 +322,8 @@ function botAccounted(game, pid, rank, claimer) {
   n += ((mem.gone || {})[pid] || {})[rank] || 0;
   var seen = (mem.seen || {})[pid] || {};
   Object.keys(seen).forEach(function (who) { if (who !== claimer) n += seen[who][rank] || 0; });
-  return n;
+  // Never account for more copies than exist in the deck(s) (bug 35).
+  return Math.min(n, 4 * (game.decks || 1));
 }
 
 /* Estimated chance that the last claim was a lie. */
@@ -287,6 +377,14 @@ function botBluffChoose(game, pid) {
       if (chance >= 1 || chance + (Math.random() - 0.5) * 0.12 > limit) return { action: "challenge" };
     }
   }
+
+  // Bug 30: already threw in this claim (or turn is back to the last
+  // thrower) — Challenge was decided above, so Pass. The engine rejects
+  // a second throw into the same claim.
+  if (claim && game.lastPlay &&
+      (game.lastPlay.pid === pid || (game.claimPlayed || []).indexOf(pid) !== -1 ||
+       (game.claimPlays || []).some(function (pl) { return pl.pid === pid; })))
+    return { action: "pass" };
 
   var ranks = Object.keys(byRank).sort(function (a, b) { return byRank[b].length - byRank[a].length; });
   // Cards that are least useful to keep: smallest rank groups first.
@@ -358,9 +456,33 @@ function scheduleBots() {
     if (!botMode || !room || !room.game || room.game.status !== "playing") return;
     var tp = room.game.players[room.game.turn];
     if (!tp || tp.id === me.id) return;
+    var watchdog = function () {
+      setTimeout(function () {
+        if (botMode && room && room.game && room.game.status === "playing") {
+          var tp2 = room.game.players[room.game.turn];
+          if (tp2 && tp2.id === tp.id) scheduleBots();
+        }
+      }, 2500);
+    };
     try {
       if (room.game.type === "bluff") { var mv = botBluffChoose(room.game, tp.id); submitBluff(mv.action, tp.id, mv.cards, mv.claim); }
-      else submitMove(tp.id, botChoose(room.game, tp.id));
+      else {
+        // Hard bots think in yielded slices (bug 31); only submit if
+        // the game is still exactly where the thinking started.
+        var thinkVersion = room.game.version, thinkGame = room.game;
+        botChooseAsync(thinkGame, tp.id, function (card) {
+          try {
+            if (botMode && room && room.game === thinkGame && room.game.version === thinkVersion &&
+                room.game.status === "playing" && room.game.players[room.game.turn] &&
+                room.game.players[room.game.turn].id === tp.id && card)
+              submitMove(tp.id, card);
+          } catch (e3) {
+            try { var lg = E.legalCards(room.game, tp.id); if (lg.length) submitMove(tp.id, lg[0]); } catch (e4) {}
+          }
+          watchdog();
+        });
+        return;
+      }
     } catch (e) {
       // Fallback legal move: a deterministic bot error must not freeze the
       // game in a 2.5s watchdog loop forever.
@@ -376,12 +498,7 @@ function scheduleBots() {
       } catch (e2) {}
     }
     // Watchdog: if the bot move did not land, try again instead of stalling forever.
-    setTimeout(function () {
-      if (botMode && room && room.game && room.game.status === "playing") {
-        var tp2 = room.game.players[room.game.turn];
-        if (tp2 && tp2.id === tp.id) scheduleBots();
-      }
-    }, 2500);
+    watchdog();
   }, Math.max(350, thullaLockUntil - Date.now() + 150));
 }
 
@@ -434,10 +551,14 @@ function submitMove(pid, card) {
     });
   }).then(function () {
     if (!moveApplied) {
+      // Bug 36: a failed move must not leave the double-tap guard armed
+      // against the correct retry for a full second.
+      if (window._moveGuardKey === guardKey) { window._moveGuardKey = ""; window._moveGuardAt = 0; }
       toast("Move not saved — resyncing");
       return resyncRoomFromServer(moveRoomCode);
     }
   }).catch(function () {
+    if (window._moveGuardKey === guardKey) { window._moveGuardKey = ""; window._moveGuardAt = 0; }
     toast("Move not saved — resyncing");
     return resyncRoomFromServer(moveRoomCode);
   }).finally(function () {

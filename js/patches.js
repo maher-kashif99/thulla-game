@@ -132,6 +132,59 @@
   var size = localStorage.getItem("thulla-card-size");
   if (size === "s" || size === "l") document.body.classList.add("card-size-" + size);
 
+  /* 12. Bug 52: home/lobby list renders ran on every presence snapshot
+     even while those screens were hidden (e.g. during a game). Skip the
+     DOM rebuild while hidden, mark dirty, flush when the screen shows.
+     Presence/voice logic itself (applyPlayers/connectVoicePeers) is
+     untouched — only the list painting is deferred. */
+  var dirtyRenders = {};
+  function screenVisible(name) {
+    var el = $("screen-" + name);
+    return !!el && !el.classList.contains("hidden");
+  }
+  function deferRender(name, screens) {
+    if (typeof window[name] !== "function") return;
+    var orig = window[name];
+    window[name] = function () {
+      if (!screens.some(screenVisible)) { dirtyRenders[name] = true; return; }
+      dirtyRenders[name] = false;
+      return orig.apply(this, arguments);
+    };
+  }
+  deferRender("renderOnline", ["home"]);
+  deferRender("renderRooms", ["home"]);
+  deferRender("renderLiveGames", ["home"]);
+  deferRender("renderInviteList", ["lobby"]);
+  deferRender("renderVoice", ["lobby", "game"]);
+  var oldShow = show;
+  show = function (screen) {
+    oldShow(screen);
+    ["renderOnline", "renderRooms", "renderLiveGames", "renderInviteList", "renderVoice"]
+      .forEach(function (name) {
+        if (dirtyRenders[name] && typeof window[name] === "function") {
+          dirtyRenders[name] = false; window[name]();
+        }
+      });
+  };
+
+  /* 13. Bug 50: on small screens the keyboard covered the chat input.
+     Track the visual viewport height into a CSS var (chat overlay
+     sizes to it) and scroll the focused chat input into view. */
+  if (window.visualViewport) {
+    var setVvh = function () {
+      document.documentElement.style.setProperty("--vvh", window.visualViewport.height + "px");
+    };
+    window.visualViewport.addEventListener("resize", setVvh);
+    setVvh();
+  }
+  document.addEventListener("focusin", function (e) {
+    var t = e.target;
+    if (!t || !/^(dm-input|chat-input-)/.test(t.id || "")) return;
+    setTimeout(function () {
+      try { t.scrollIntoView({ block: "center", behavior: "smooth" }); } catch (err) {}
+    }, 250);
+  });
+
   /* 11. Long messages vanished too fast and toasts cut each other off */
   var timer;
   toast = function (msg) {

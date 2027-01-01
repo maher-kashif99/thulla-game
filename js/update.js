@@ -39,6 +39,7 @@ function showUpdateBanner(latest) {
       : "Tap Update to load the new version.");
   $("update-now").textContent = nat ? "⬆️ Update APK" : "⬆️ Update";
   $("update-banner").classList.remove("hidden");
+  document.body.classList.add("update-open"); // CSS pushes content below the banner (bug 48)
   if (localStorage.getItem("thulla-update-notified") !== latest) {
     localStorage.setItem("thulla-update-notified", latest);
     soundNotify();
@@ -47,49 +48,74 @@ function showUpdateBanner(latest) {
   }
 }
 function handleLatestVersion(latest, manual) {
-  if (!latest) { if (manual) toast("Could not check for updates — check internet"); return; }
+  if (!latest) {
+    if (manual) toast("Could not check for updates — check internet");
+    return false;
+  }
+  // Only a successful check starts the 6h throttle (bug 37).
+  localStorage.setItem("thulla-update-check-at", String(Date.now()));
   localStorage.setItem("thulla-latest-version", latest);
   if (versionNewer(latest, myAppVersion())) {
     if (manual || localStorage.getItem("thulla-update-dismissed") !== latest)
       showUpdateBanner(latest);
     else _latestKnownVersion = latest;
   } else if (manual) toast("✅ You have the latest version (v" + myAppVersion() + ")");
+  return true;
+}
+/* Bug 37: a failed check (offline, GitHub hiccup) used to stamp the 6h
+   throttle before fetching, so no retry happened for 6 hours. Now the
+   stamp is written only on success and failures retry in 5 minutes. */
+var _updateRetryTimer = null, _updateRetryCount = 0;
+function scheduleUpdateRetry() {
+  if (_updateRetryTimer || _updateRetryCount >= 12) return; // ~1h of retries, then next app open
+  _updateRetryCount++;
+  _updateRetryTimer = setTimeout(function () {
+    _updateRetryTimer = null;
+    checkForUpdate(false);
+  }, 5 * 60 * 1000);
 }
 function fetchLatestVersion(manual) {
   var done = false;
+  var fail = function () {
+    if (!handleLatestVersion("", manual)) scheduleUpdateRetry();
+  };
   var fallback = function () {
     if (done) return; done = true;
     // version.json not deployed yet: read APP_VERSION from live index,
     // at most once a day automatically (manual check always allowed).
     var last = Number(localStorage.getItem("thulla-update-fallback-at") || 0);
-    if (!manual && Date.now() - last < 86400000) return;
-    localStorage.setItem("thulla-update-fallback-at", String(Date.now()));
+    if (!manual && Date.now() - last < 86400000) { scheduleUpdateRetry(); return; }
     fetch(LIVE_URL + "index.html?check=" + Date.now(), { cache: "no-store" })
       .then(function (r) { return r.ok ? r.text() : ""; })
       .then(function (html) {
         var m = /window\.APP_VERSION="([^"]+)"/.exec(html || "");
-        handleLatestVersion(m ? m[1] : "", manual);
-      }).catch(function () { handleLatestVersion("", manual); });
+        if (m) localStorage.setItem("thulla-update-fallback-at", String(Date.now()));
+        if (!handleLatestVersion(m ? m[1] : "", manual)) scheduleUpdateRetry();
+      }).catch(fail);
   };
   try {
     fetch(LIVE_URL + "version.json?check=" + Date.now(), { cache: "no-store" })
       .then(function (r) { if (!r.ok) throw new Error("no version.json"); return r.json(); })
-      .then(function (j) { done = true; handleLatestVersion(j && j.version, manual); })
+      .then(function (j) {
+        done = true;
+        if (!handleLatestVersion(j && j.version, manual)) scheduleUpdateRetry();
+      })
       .catch(fallback);
   } catch (e) { fallback(); }
 }
 function checkForUpdate(manual) {
+  if (manual) _updateRetryCount = 0;
   var last = Number(localStorage.getItem("thulla-update-check-at") || 0);
-  if (!manual && Date.now() - last < 21600000) { // auto: at most every 6h
+  if (!manual && Date.now() - last < 21600000) { // auto: at most every 6h after a SUCCESS
     var known = localStorage.getItem("thulla-latest-version") || "";
     if (known) handleLatestVersion(known, false);
     return;
   }
-  localStorage.setItem("thulla-update-check-at", String(Date.now()));
   fetchLatestVersion(manual);
 }
 $("update-now").onclick = function () {
   $("update-banner").classList.add("hidden");
+  document.body.classList.remove("update-open");
   if (nativeAppVersion()) {
     toast("Downloading update APK… install it over the old app");
     window.location.href = APK_URL;
@@ -100,6 +126,7 @@ $("update-now").onclick = function () {
 };
 $("update-later").onclick = function () {
   $("update-banner").classList.add("hidden");
+  document.body.classList.remove("update-open");
   if (_latestKnownVersion)
     localStorage.setItem("thulla-update-dismissed", _latestKnownVersion);
 };

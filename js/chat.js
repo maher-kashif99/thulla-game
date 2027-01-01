@@ -20,6 +20,49 @@ var profileOpenId = "";    // player whose profile modal is open
 var chatOpenId = "";       // player whose full-screen chat window is open
 var dmLastSentAt = 0;
 var _dmTrimAt = {};
+var dmDrafts = {}, dmDraftOwner = ""; // per-chat unsent text, memory only
+function saveDmDraft() {
+  if (dmDraftOwner !== me.id) { dmDrafts = {}; dmDraftOwner = me.id; }
+  var input = $("dm-input");
+  if (chatOpenId && input) dmDrafts[chatOpenId] = input.value;
+}
+/* DM notification: prefer a service-worker registration when one exists
+   (new Notification() throws on Android Chrome and is unavailable to iOS
+   PWAs; registration.showNotification is the supported path there).
+   There is no SW in the project yet — see the bug-4 note in the report —
+   so this falls back to notify() today and starts working the moment a
+   SW is registered, with data.chatPid for the click deep-link. */
+function dmNotify(who, text, pid) {
+  var title = "💬 " + who, body = String(text || "").slice(0, 120);
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
+  if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
+    navigator.serviceWorker.getRegistration().then(function (reg) {
+      if (reg && reg.showNotification) {
+        return reg.showNotification(title, { body: body, icon: "icon-192.png",
+          tag: "dm-" + pid, data: { chatPid: pid } });
+      }
+      notify(title, body, pid);
+    }).catch(function () { notify(title, body, pid); });
+  } else notify(title, body, pid);
+}
+/* Ding: tone() drops the sound if the AudioContext is still suspended/
+   interrupted (common right after voice switches the iOS audio session),
+   because ensureAudio()'s resume() settles after the ding was scheduled.
+   Wait for the resume, with one delayed retry, instead of losing it. */
+function dmDing() {
+  if (document.hidden || typeof soundNotify !== "function") return;
+  var dinged = false;
+  function ding() { if (!dinged && !document.hidden) { dinged = true; soundNotify(); } }
+  try {
+    var ctx = typeof ensureAudio === "function" ? ensureAudio() : null;
+    if (ctx && ctx.state !== "running" && ctx.resume) {
+      ctx.resume().then(ding).catch(function () {});
+      setTimeout(function () { if (ctx.state === "running") ding(); }, 450);
+      return;
+    }
+  } catch (e) {}
+  ding();
+}
 function dmThreadId(a, b) { return [String(a), String(b)].sort().join("__"); }
 function dmDocId(id) { return "dm_" + id; }
 function dmRef(id) { return db.collection("rooms").doc(dmDocId(id)); }
@@ -86,7 +129,9 @@ function startDmListener() {
         var prev = dmThreads[tid];
         if (!first && t.lastFrom && t.lastFrom !== myId &&
             tsMs(t.lastAt) > tsMs(prev && prev.lastAt) &&
-            (chatOpenId !== dmOtherId(t) || profileOpenId)) fresh.push(t);
+            // An open chat only suppresses the alert while it is actually
+            // on screen; backgrounded with that chat open still notifies.
+            (chatOpenId !== dmOtherId(t) || profileOpenId || document.hidden)) fresh.push(t);
         dmTrimIfOverCap(tid, t);
       });
       // Keep optimistic pending bubbles the server snapshot does not know
@@ -106,10 +151,10 @@ function startDmListener() {
       fresh.forEach(function (t) {
         var who = (t.participantNames || {})[t.lastFrom] || "A friend";
         if (document.hidden) {
-          notify("💬 " + who, String(t.lastText || "").slice(0, 120), t.lastFrom);
+          dmNotify(who, t.lastText, t.lastFrom);
         } else {
           toast("💬 " + who + ": " + String(t.lastText || "").slice(0, 60));
-          soundNotify();
+          dmDing();
         }
       });
     }, function () {
@@ -196,6 +241,7 @@ function openChat(pid) {
   if (!requireLogin()) return;
   var p = profileData(pid);
   if (!p) { toast("Player profile not available"); return; }
+  saveDmDraft(); // previous chat's unsent text stays with that chat
   chatOpenId = pid; _dmRenderKey = "";
   closeProfile(); closeInbox();
   var status = p.online ? "🟢 Online" : "⚪ Offline — last seen " + lastSeenText(p.onlineAt);
@@ -203,13 +249,18 @@ function openChat(pid) {
   var canDm = !OFFLINE && /^[A-Za-z0-9_-]{1,64}$/.test(String(pid));
   $("dm-input").disabled = !canDm; $("dm-send").disabled = !canDm;
   $("dm-input").placeholder = canDm ? "Type a message…" : "Messages need internet";
+  $("dm-input").value = (dmDraftOwner === me.id && dmDrafts[pid]) || "";
   $("chat-overlay").classList.remove("hidden");
+  fitChatOverlay();
   renderDmThread(true);
-  markDmRead(pid);
+  if (!document.hidden) markDmRead(pid);
 }
 function closeChat() {
+  saveDmDraft();
   chatOpenId = ""; _dmRenderKey = "";
+  var input = $("dm-input"); if (input) input.value = "";
   $("chat-overlay").classList.add("hidden");
+  fitChatOverlay();
 }
 /* WhatsApp-style ticks with ZERO extra Firestore writes:
    ✓  = sending (optimistic local copy, not saved yet)
@@ -230,8 +281,13 @@ function renderDmThread(scroll) {
   var t = dmThreads[dmThreadId(me.id, chatOpenId)];
   var msgs = ((t && t.messages) || []).slice(-DM_CAP);
   var _last = msgs[msgs.length - 1] || {};
+  var _pend = 0;
+  msgs.forEach(function (m) { if (m.pending) _pend++; });
+  // Pending count belongs in the key: when my ✓ bubble was not the last
+  // message, its ✓ -> ✓✓ change altered nothing else in the key and the
+  // re-render was skipped, leaving the tick stuck on ✓.
   var _key = chatOpenId + "|" + msgs.length + "|" + (_last.at || 0) + "|" + (_last.text || "") +
-    "|" + (_last.pending ? 1 : 0) + "|" + tsMs(((t || {}).readAt || {})[chatOpenId]);
+    "|" + _pend + "|" + tsMs(((t || {}).readAt || {})[chatOpenId]);
   if (!scroll && _key === _dmRenderKey) return; // no 500-bubble rebuild when unchanged
   _dmRenderKey = _key;
   if (!msgs.length) {
@@ -246,17 +302,38 @@ function renderDmThread(scroll) {
   }).join("");
   if (scroll || nearBottom) list.scrollTop = list.scrollHeight;
 }
-var _dmReadAt = {};
+var _dmReadAt = {}, _dmReadRetry = {};
 function markDmRead(pid) {
   var id = dmThreadId(me.id, pid), t = dmThreads[id];
   if (!t || OFFLINE) return;
   if (!(tsMs(t.lastAt) > tsMs((t.readAt || {})[me.id]))) return;
   if (Date.now() - (_dmReadAt[id] || 0) < 3000) return;
   _dmReadAt[id] = Date.now();
+  var prevReadAt = tsMs((t.readAt || {})[me.id]);
   var readAt = Math.max(serverNow(), tsMs(t.lastAt));
   t.readAt = t.readAt || {}; t.readAt[me.id] = readAt; renderDmBadge();
   var upd = {}; upd["readAt." + me.id] = readAt;
-  dmRef(id).update(upd).catch(function () {});
+  dmRef(id).update(upd).then(function () {
+    delete _dmReadRetry[id];
+  }).catch(function () {
+    // Blue tick must not die on one failed write: the optimistic local
+    // readAt made every later markDmRead() return early, so the sender
+    // never saw ✓✓ blue while we sat in the chat. Roll back and retry
+    // with backoff for as long as this chat stays open and visible.
+    // (Still zero extra writes on the success path.)
+    var cur = dmThreads[id];
+    if (cur && tsMs((cur.readAt || {})[me.id]) === readAt) {
+      cur.readAt[me.id] = prevReadAt; renderDmBadge();
+    }
+    var st = _dmReadRetry[id] || { attempts: 0, timer: null };
+    st.attempts++; _dmReadRetry[id] = st;
+    if (st.attempts > 6) { _dmReadAt[id] = Date.now() + 55000; return; }
+    _dmReadAt[id] = 0;
+    if (st.timer) clearTimeout(st.timer);
+    st.timer = setTimeout(function () {
+      if (chatOpenId === pid && !document.hidden) markDmRead(pid);
+    }, Math.min(30000, 3000 * Math.pow(2, st.attempts - 1)));
+  });
 }
 function sendDm() {
   var pid = chatOpenId, input = $("dm-input");
@@ -272,6 +349,7 @@ function sendDm() {
   var id = dmThreadId(me.id, pid), ref = dmRef(id);
   var msg = { from: myId, name: myName, text: text, at: serverNow() };
   input.value = "";
+  if (dmDraftOwner === myId) delete dmDrafts[pid];
   // Optimistic local echo; the snapshot replaces it with the saved copy.
   var _prevLast = dmThreads[id] ? { lastAt: dmThreads[id].lastAt, lastFrom: dmThreads[id].lastFrom, lastText: dmThreads[id].lastText } : null;
   var local = dmThreads[id] || { participants: [myId, pid].sort(), messages: [] };
@@ -303,6 +381,15 @@ function sendDm() {
       }, { merge: true });
     });
     });
+  }).then(function () {
+    // Transaction saved = delivered (✓✓) by definition. Clear the ✓
+    // locally at once instead of waiting for a snapshot whose merge/key
+    // could leave the tick stuck on ✓.
+    var cur2 = dmThreads[id], changed = false;
+    if (cur2) (cur2.messages || []).forEach(function (m) {
+      if (m.pending && m.at === msg.at && m.text === text) { delete m.pending; changed = true; }
+    });
+    if (changed) { _dmRenderKey = ""; renderDmThread(false); renderInbox(); }
   }).catch(function () {
     toast("Message not sent — check internet");
     // Roll back the optimistic bubble so a failed message never looks sent.
@@ -317,6 +404,8 @@ function sendDm() {
       _dmRenderKey = ""; renderDmThread(false); renderInbox(); renderDmBadge();
     }
     if (chatOpenId === pid && !input.value) input.value = text;
+    else if (chatOpenId !== pid && dmDraftOwner === myId && !dmDrafts[pid])
+      dmDrafts[pid] = text; // failed text returns to ITS chat, not the open one
   });
 }
 function renderInbox() {
@@ -335,8 +424,13 @@ function renderInbox() {
     var name = (p && p.name) || (t.participantNames || {})[pid] || "Player";
     var unread = t.lastFrom !== me.id &&
       tsMs(t.lastAt) > tsMs((t.readAt || {})[me.id]);
+    var _lastMsg = (t.messages || [])[(t.messages || []).length - 1] || {};
     var tick = t.lastFrom === me.id
-      ? dmTickHtml({ from: me.id, at: t.lastAt }, t) : "";
+      ? dmTickHtml({ from: me.id, at: t.lastAt,
+          // Optimistic last message is not saved yet: inbox showed ✓✓
+          // (even blue) for a message still only ✓ in the thread.
+          pending: !!(_lastMsg.pending && _lastMsg.from === me.id &&
+            tsMs(_lastMsg.at) === tsMs(t.lastAt)) }, t) : "";
     return '<div class="player-line clickable-player" data-chat="' + esc(pid) + '">' +
       avatarPresenceHtml(name, p ? p.photo : "", !!(p && p.online), pid) +
       "<span><b>" + esc(name) + "</b>" + (unread ? '<span class="dm-unread">new</span>' : "") +
@@ -346,8 +440,10 @@ function renderInbox() {
 }
 function openInbox() {
   if (!requireLogin()) return;
-  renderInbox();
+  // Unhide BEFORE rendering: renderInbox() skips work while the overlay
+  // is hidden, so rendering first opened an empty/stale inbox.
   $("inbox-overlay").classList.remove("hidden");
+  renderInbox();
 }
 function closeInbox() { $("inbox-overlay").classList.add("hidden"); }
 /* Tap any player (home list, lobby, invite list, opponents, result,
@@ -362,6 +458,96 @@ document.addEventListener("click", function (e) {
   var row = t.closest("[data-profile]");
   if (row) { closeInbox(); openProfile(row.getAttribute("data-profile")); }
 });
+/* Keyboard covers the DM input: #chat-overlay is fixed inset:0, and the
+   iOS keyboard overlays fixed elements without shrinking the layout
+   viewport, so the input bar sat behind the keyboard. Size/position the
+   overlay to the visual viewport while the chat is open. (A CSS/meta
+   fix — interactive-widget=resizes-content — belongs in index/patches.) */
+function fitChatOverlay() {
+  var ov = $("chat-overlay"); if (!ov) return;
+  var vv = window.visualViewport;
+  if (!chatOpenId || !vv) {
+    ov.style.height = ""; ov.style.top = ""; ov.style.bottom = "";
+    return;
+  }
+  var list = $("dm-list");
+  var nearBottom = !list ||
+    list.scrollHeight - list.scrollTop - list.clientHeight < 120;
+  ov.style.bottom = "auto";
+  ov.style.top = vv.offsetTop + "px";
+  ov.style.height = vv.height + "px";
+  if (list && nearBottom) list.scrollTop = list.scrollHeight;
+}
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", fitChatOverlay);
+  window.visualViewport.addEventListener("scroll", fitChatOverlay);
+}
+window.addEventListener("resize", fitChatOverlay);
+/* Returning to the app with a chat open: messages that arrived while
+   backgrounded are read now (blue tick + badge), not on the next message. */
+document.addEventListener("visibilitychange", function () {
+  if (!document.hidden && chatOpenId) {
+    _dmRenderKey = ""; renderDmThread(false); markDmRead(chatOpenId);
+  }
+});
+/* Service-worker notification click (when a SW exists): it focuses a
+   client and posts {type:"open-chat", chatPid}; open that DM here. */
+if (navigator.serviceWorker && navigator.serviceWorker.addEventListener) {
+  navigator.serviceWorker.addEventListener("message", function (e) {
+    var d = e && e.data;
+    if (d && (d.type === "open-chat" || d.type === "thulla-open-chat") && d.chatPid) openChat(d.chatPid);
+  });
+}
+/* Room chat own-message flicker: rooms.js snapshot paths replace
+   room.chat with the server copy (the game/players-unchanged branch and
+   pollRoom), dropping our optimistic pending bubble until the saved copy
+   arrives — message disappears, then returns. The proper fix is in
+   rooms.js (preserve pending like its other branch does); until then,
+   remember our pending room messages here and re-add any the snapshot
+   dropped, expiring them once confirmed or after 15s. */
+(function () {
+  if (typeof sendChat !== "function" || typeof renderChat !== "function") return;
+  var pendingRoomChat = []; // {code, msg, seenAt}
+  var oldSendChat = sendChat, oldRenderChat = renderChat;
+  function chatKey(m) { return m.from + "|" + m.at + "|" + m.text; }
+  sendChat = function (where) {
+    oldSendChat(where);
+    if (botMode || !roomCode || !room) return;
+    (room.chat || []).forEach(function (m) {
+      if (m.pending && m.from === me.id &&
+          !pendingRoomChat.some(function (x) { return x.code === roomCode && chatKey(x.msg) === chatKey(m); }))
+        pendingRoomChat.push({ code: roomCode, msg: m, seenAt: Date.now() });
+    });
+  };
+  renderChat = function () {
+    if (room && roomCode && !botMode && pendingRoomChat.length) {
+      var msgs = room.chat || [], known = {}, confirmed = {};
+      msgs.forEach(function (m) {
+        known[chatKey(m)] = true;
+        if (!m.pending) confirmed[chatKey(m)] = true;
+      });
+      var add = [];
+      pendingRoomChat = pendingRoomChat.filter(function (x) {
+        if (x.code !== roomCode || Date.now() - x.seenAt > 15000) return false;
+        if (confirmed[chatKey(x.msg)]) return false; // saved copy is here
+        // Send failed and rooms.js restored the typed text: stop
+        // resurrecting the bubble it deliberately rolled back.
+        var inp = $("chat-input-lobby"), inp2 = $("chat-input-game");
+        if ((inp && inp.value === x.msg.text) || (inp2 && inp2.value === x.msg.text)) {
+          if (Date.now() - x.seenAt > 1200) return false;
+        }
+        if (!known[chatKey(x.msg)]) add.push(x.msg);
+        return true;
+      });
+      if (add.length) {
+        room.chat = msgs.concat(add).slice(-30);
+        lastChatKey = ""; // force the render below to include them
+      }
+    }
+    oldRenderChat();
+  };
+})();
+
 $("profile-close").onclick = closeProfile;
 $("profile-overlay").onclick = function (e) { if (e.target === $("profile-overlay")) closeProfile(); };
 $("inbox-close").onclick = closeInbox;
@@ -371,4 +557,21 @@ $("chat-back").onclick = closeChat;
 $("chat-who").onclick = function () { if (chatOpenId) openProfile(chatOpenId); };
 $("dm-send").onclick = sendDm;
 $("dm-input").onkeydown = function (e) { if (e.key === "Enter") sendDm(); };
+$("dm-input").addEventListener("focus", function () {
+  setTimeout(fitChatOverlay, 350);
+});
+$("dm-input").addEventListener("blur", function () {
+  saveDmDraft();
+  setTimeout(fitChatOverlay, 350);
+});
+/* Room chat inputs live in the page flow; keep the focused one above the
+   keyboard instead of letting the browser leave it covered. */
+document.addEventListener("focusin", function (e) {
+  var t = e.target;
+  if (t && (t.id === "chat-input-lobby" || t.id === "chat-input-game")) {
+    setTimeout(function () {
+      try { t.scrollIntoView({ block: "center", behavior: "smooth" }); } catch (err) {}
+    }, 350);
+  }
+});
 

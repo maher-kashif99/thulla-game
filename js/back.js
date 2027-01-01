@@ -1,7 +1,9 @@
 /* Android back handling — split from index.html v12.9. Load order matters: see index.html. */
 window.thullaBack = function () {
   var gate = document.getElementById("sound-gate");
-  if (gate && !gate.classList.contains("hidden")) return true; // consume back behind the gate
+  // Bug 38: the sound gate has only an Allow button; consuming back
+  // trapped the user in the app with no way out. Let back exit.
+  if (gate && !gate.classList.contains("hidden")) return false;
   var prof = document.getElementById("profile-overlay");
   if (prof && !prof.classList.contains("hidden")) { if (typeof closeProfile === "function") closeProfile(); else prof.classList.add("hidden"); return true; }
   var chat = document.getElementById("chat-overlay");
@@ -15,11 +17,21 @@ window.thullaBack = function () {
   var bots = document.getElementById("bot-options-overlay");
   if (bots) { bots.remove(); return true; }
   var shop = document.getElementById("shop-overlay");
-  if (shop && shop.style.display === "block") { shop.style.display = "none"; shop.classList.remove("hidden"); return true; }
+  if (shop && shop.style.display === "block") { shop.style.display = "none"; shop.classList.add("hidden"); return true; }
   var drawer = document.getElementById("drawer");
   if (drawer && drawer.classList.contains("open")) { if (typeof openDrawer === "function") openDrawer(false); return true; }
+  var drawerOv = document.getElementById("drawer-overlay");
+  if (drawerOv && drawerOv.classList.contains("open")) { drawerOv.classList.remove("open"); if (drawer) drawer.classList.remove("open"); return true; }
   var settings = document.getElementById("screen-settings");
   if (settings && !settings.classList.contains("hidden")) { document.getElementById("settings-back").click(); return true; }
+  // Bug 38/48: back dismisses the update banner first instead of
+  // leaving the game / exiting while it covers the top buttons.
+  var upd = document.getElementById("update-banner");
+  if (upd && !upd.classList.contains("hidden")) {
+    var later = document.getElementById("update-later");
+    if (later) later.click(); else { upd.classList.add("hidden"); document.body.classList.remove("update-open"); }
+    return true;
+  }
   if (typeof roomCode !== "undefined" && roomCode) {
     if (typeof room !== "undefined" && room && room.status === "playing" &&
         !(window._backLeaveArmed && window._backLeaveArmedFor === roomCode)) {

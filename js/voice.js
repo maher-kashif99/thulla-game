@@ -2,6 +2,46 @@
 "use strict";
 var voiceOn = false, micOn = true, speakerOn = true, localStream = null, voicePeers = {}, voiceSignalUnsub = null;
 var speakingNow = {}, analysers = {}, handledSignals = {}, voiceByeAt = {};
+var voiceByeSeq = {}, voiceSeenSeq = {}, earlyIce = {}, voiceRebuildAt = {};
+var _sigSeq = 0, _sigSession = "s" + Math.random().toString(36).slice(2, 10);
+var _voiceConnectedToasted = false;
+function isIOSVoice() {
+  return /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+/* Primed mic (iOS gate / room switch): stream kept with track DISABLED so
+   nothing is captured, only so the next gesture-less room auto-start can
+   reuse it (Safari blocks a fresh getUserMedia without a tap). It always
+   expires; in-room listen-only and explicit voice-off stop it at once. */
+function armPrimedMicExpiry(stream, ms) {
+  if (window._iosMicPrimeTimer) clearTimeout(window._iosMicPrimeTimer);
+  window._iosMicPrimeTimer = setTimeout(function () {
+    if (!voiceOn && window._iosMicStream === stream) {
+      stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+      window._iosMicStream = null;
+    }
+  }, ms || 180000);
+}
+function stopPrimedMic(except) {
+  if (window._iosMicPrimeTimer) { clearTimeout(window._iosMicPrimeTimer); window._iosMicPrimeTimer = null; }
+  if (window._iosMicStream && window._iosMicStream !== except) {
+    window._iosMicStream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+    window._iosMicStream = null;
+  }
+}
+window.armPrimedMicExpiry = armPrimedMicExpiry;
+window.stopPrimedMic = stopPrimedMic;
+/* One rebuild path for every voice error (failed ICE, signal parse error,
+   offer failure): throttled per peer so a bad network cannot loop, and
+   presence-independent so a lagging heartbeat cannot leave a peer stuck. */
+function rebuildVoicePeer(pid) {
+  if (!voiceOn || !pid || pid === me.id || botMode || spectating) return false;
+  if (Date.now() - (voiceRebuildAt[pid] || 0) < 4000) return false;
+  voiceRebuildAt[pid] = Date.now();
+  closeVoicePeer(pid);
+  if (me.id < pid) connectToPeer(pid); else sendSignal(pid, "reoffer", "");
+  return true;
+}
 var ICE_SERVERS = [
   { urls: "stun:stun.relay.metered.ca:80" },
   { urls: "turn:global.relay.metered.ca:80", username: "0d6807a2baa5f6866d6aa722", credential: "xU9nd8/evwXIjw7I" },
@@ -21,8 +61,34 @@ function sigData(obj) {
 }
 function sendSignal(to, type, data) {
   if (!roomCode || botMode || spectating) return;
-  voiceSignalRef().add({ from: me.id, to: to, type: type, data: data, createdAt: serverNow() })
-    .catch(function () {});
+  // Capture the room: a retry must never land in the NEXT room after a
+  // switch. seq+sid order signals from this session even when bye and the
+  // reoffer after it share the same createdAt millisecond.
+  var code = roomCode;
+  var payload = { from: me.id, to: to, type: type, data: data,
+    createdAt: serverNow(), seq: ++_sigSeq, sid: _sigSession };
+  var attempt = 0;
+  (function trySend() {
+    var ref;
+    try { ref = db.collection("rooms").doc(code).collection("voice"); }
+    catch (e) { return; }
+    ref.add(payload).catch(function () {
+      attempt++;
+      if (attempt > 3) {
+        if (type !== "ice" && type !== "bye" &&
+            Date.now() - (window._sigFailToastAt || 0) > 15000) {
+          window._sigFailToastAt = Date.now();
+          toast("🎤 Voice signal could not send — check internet");
+        }
+        return;
+      }
+      // A stale offer/ICE for a room/voice session we already left is
+      // useless; a bye still matters so peers clean up at once.
+      if (type !== "bye" && (roomCode !== code || !voiceOn)) return;
+      payload.createdAt = serverNow(); // retry must not look 2-min stale
+      setTimeout(trySend, [500, 1500, 4000][attempt - 1]);
+    });
+  })();
 }
 function renderVoice() {
   ["lobby", "game"].forEach(function (where) {
@@ -30,6 +96,11 @@ function renderVoice() {
     var spkBtn = $("speaker-btn-" + where);
     var statusEl = $("voice-status-" + where);
     if (!micBtn) return;
+    // Menu button is fixed top-left (z80); the sticky voice bar (z50)
+    // sticks at top:8, so the menu covered the mic button's left side.
+    // Stick the bar below the menu instead (CSS fix belongs in style.css).
+    var _bar = micBtn.closest ? micBtn.closest(".voice-bar") : null;
+    if (_bar) _bar.style.top = "calc(68px + env(safe-area-inset-top, 0px))";
     micBtn.classList.remove("hidden"); micBtn.style.display = "block"; micBtn.style.visibility = "visible";
     if (spkBtn) { spkBtn.classList.remove("hidden"); spkBtn.style.display = "block"; }
     micBtn.textContent = !voiceOn ? "🎤 Join Mic" : !localStream ? "🎤 Enable Mic" : !micStreamLive(localStream) ? "🎤 Retry Mic" : (micOn ? "🎤 Mic ON" : "🔇 Mic OFF");
@@ -154,7 +225,22 @@ setInterval(function () {
     var entry = voicePeers[pid];
     if (!entry || !entry.pc) return;
     var st = entry.pc.connectionState;
-    if (st === "connected" || st === "closed" || st === "failed") return;
+    if (st === "connected" || st === "closed") return;
+    if (st === "failed" || entry.pc.signalingState === "closed") {
+      // Failed peers were skipped here forever if presence lagged and
+      // connectVoicePeers never re-ran for them. Rebuild directly, but
+      // give an in-flight ICE restart time to land first.
+      if (!(entry.iceRestartAt && Date.now() - entry.iceRestartAt < 20000))
+        rebuildVoicePeer(pid);
+      return;
+    }
+    if (st === "disconnected") {
+      // Transient disconnects often recover alone; only rebuild a peer
+      // that has stayed disconnected, never one still recovering.
+      if (entry.disconnectedAt && Date.now() - entry.disconnectedAt > 20000)
+        rebuildVoicePeer(pid);
+      return;
+    }
     if (Date.now() - entry.createdAt < 8000) return;
     if (Date.now() - (entry.lastRetryAt || 0) < 16000) return;
     entry.lastRetryAt = Date.now();
@@ -226,7 +312,13 @@ function closeVoicePeer(pid) {
 function makePeer(pid) {
   if (voicePeers[pid]) return voicePeers[pid];
   var pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-  var entry = { pc: pc, pendingIce: [], remoteSet: false, createdAt: Date.now(), playGen: 0, playTimers: [] };
+  var entry = { pc: pc, pendingIce: [], remoteSet: false, createdAt: Date.now(), playGen: 0, playTimers: [], everConnected: false };
+  // ICE that arrived before the offer (Firestore order is not guaranteed)
+  // was buffered instead of dropped; hand it to this peer now.
+  var _early = earlyIce[pid]; delete earlyIce[pid];
+  if (_early) entry.pendingIce = _early
+    .filter(function (x) { return Date.now() - x.at < 60000; })
+    .map(function (x) { return x.c; });
   voicePeers[pid] = entry;
   if (localStream) localStream.getTracks().forEach(function (t) { pc.addTrack(t, localStream); }); else { try { pc.addTransceiver("audio", { direction: "recvonly" }); } catch (e) {} }
   pc.onicecandidate = function (e) {
@@ -267,20 +359,49 @@ function makePeer(pid) {
     entry.playTimers.push(setTimeout(tryPlay, 800));
     entry.playTimers.push(setTimeout(tryPlay, 2000));
   };
-  pc.onconnectionstatechange = function () {
-    if (pc.connectionState === "disconnected") { if (!entry.disconnectedAt) entry.disconnectedAt = Date.now(); }
-    else if (pc.connectionState === "connected") entry.disconnectedAt = 0;
-    if (pc.connectionState === "failed" && Date.now() - (window._voiceErrAt||0) > 15000) {
+  function markPeerConnected() {
+    entry.everConnected = true; entry.disconnectedAt = 0;
+    entry.voiceMismatchSince = 0; entry.missingSince = 0;
+    if (voiceOn && !_voiceConnectedToasted) {
+      _voiceConnectedToasted = true; toast("🎙️ Voice connected");
+    }
+    renderVoice();
+  }
+  function handlePeerFailed() {
+    if (voicePeers[pid] !== entry || !voiceOn) return;
+    if (Date.now() - (entry.failedHandledAt || 0) < 5000) return;
+    entry.failedHandledAt = Date.now();
+    if (Date.now() - (window._voiceErrAt || 0) > 15000) {
       window._voiceErrAt = Date.now(); toast("🎤 Voice connection problem — retrying…");
     }
-    if (pc.connectionState === "failed" && me.id < pid) {
+    if (me.id < pid && !entry.iceRestartTried) {
+      entry.iceRestartTried = true; entry.iceRestartAt = Date.now();
       pc.createOffer({ iceRestart: true }).then(function (offer) {
         return pc.setLocalDescription(offer);
       }).then(function () {
         if (voicePeers[pid] && voicePeers[pid].pc === pc) sendSignal(pid, "offer", sigData(pc.localDescription));
-      }).catch(function () {});
+      }).catch(function () { rebuildVoicePeer(pid); });
+    } else {
+      // Non-initiator (or ICE restart already tried): close + reoffer.
+      // Previously the non-initiator did nothing here and stayed stuck
+      // whenever presence lag kept connectVoicePeers from rebuilding it.
+      rebuildVoicePeer(pid);
     }
+  }
+  pc.onconnectionstatechange = function () {
+    if (pc.connectionState === "disconnected") { if (!entry.disconnectedAt) entry.disconnectedAt = Date.now(); }
+    else if (pc.connectionState === "connected") markPeerConnected();
+    else if (pc.connectionState === "failed") handlePeerFailed();
     renderVoice();
+  };
+  // Safari reports ICE state more reliably than connectionState; a peer
+  // whose ICE failed while connectionState sat at "disconnected"/"checking"
+  // previously had no rebuild path at all.
+  pc.oniceconnectionstatechange = function () {
+    var ice = pc.iceConnectionState;
+    if (ice === "connected" || ice === "completed") markPeerConnected();
+    else if (ice === "disconnected") { if (!entry.disconnectedAt) entry.disconnectedAt = Date.now(); }
+    else if (ice === "failed") handlePeerFailed();
   };
   return entry;
 }
@@ -301,21 +422,42 @@ function connectToPeer(pid) {
       return entry.pc.setLocalDescription(offer);
     }).then(function () {
       if (voicePeers[pid] === entry) sendSignal(pid, "offer", sigData(entry.pc.localDescription));
-    }).catch(function () {});
+    }).catch(function () {
+      // A failed offer left a silent zombie peer until the slow retry.
+      if (voicePeers[pid] !== entry) return;
+      if (!rebuildVoicePeer(pid)) setTimeout(function () {
+        if (voicePeers[pid] === entry && entry.pc.connectionState !== "connected")
+          rebuildVoicePeer(pid);
+      }, 4500);
+    });
   }
 }
 function connectVoicePeers() {
   if (!voiceOn || !room) return;
   Object.keys(voicePeers).forEach(function (pid) {
+    var entry = voicePeers[pid];
+    if (!entry || !entry.pc) return;
     var found = allPlayers.find(function (x) { return x.id === pid; });
     var member = (room.players || []).some(function (x) { return x.id === pid; });
-    // Presence flap (heartbeat delay) must not cancel a live voice peer:
-    // only close when they actually left the room. Failed/disconnected-long
-    // peers are rebuilt in connectToPeer.
-    if (!member) closeVoicePeer(pid);
-    else if (found && found.online && found.voice !== roomCode &&
-        voicePeers[pid] && voicePeers[pid].pc.connectionState !== "connected")
-      closeVoicePeer(pid); // zombie entry for a member who left voice
+    var now = Date.now();
+    var connected = entry.pc.connectionState === "connected" || entry.everConnected;
+    // Presence/room snapshots lag (45s heartbeat, stale poll): a peer that
+    // is connected or negotiating must never be killed on ONE lagging
+    // snapshot mid-game. Explicit leave arrives as a bye signal; these
+    // cleanups only fire after the mismatch is sustained.
+    if (!member) {
+      if (!entry.missingSince) entry.missingSince = now;
+      if (now - entry.missingSince > (connected ? 30000 : 10000)) closeVoicePeer(pid);
+      return;
+    }
+    entry.missingSince = 0;
+    if (found && found.online && found.voice !== roomCode && !connected) {
+      if (!entry.voiceMismatchSince) entry.voiceMismatchSince = now;
+      // Zombie entry for a member who left voice — but only once presence
+      // has consistently said so, not while their heartbeat is in flight.
+      if (now - entry.voiceMismatchSince > 75000 && now - entry.createdAt > 75000)
+        closeVoicePeer(pid);
+    } else entry.voiceMismatchSince = 0;
   });
   (room.players || []).forEach(function (p) {
     if (p.id === me.id) return;
@@ -325,23 +467,57 @@ function connectVoicePeers() {
   renderVoice();
 }
 function handleSignal(sig) {
-  try { return handleSignalInner(sig); } catch (e) { if (Date.now() - (window._voiceErrAt||0) > 15000) { window._voiceErrAt = Date.now(); toast("🎤 Voice signal error — retrying…"); } return true; }
+  try { return handleSignalInner(sig); } catch (e) {
+    if (Date.now() - (window._voiceErrAt || 0) > 15000) { window._voiceErrAt = Date.now(); toast("🎤 Voice signal error — retrying…"); }
+    // The signal doc is deleted after this, so "retrying" must be real:
+    // rebuild the peer instead of leaving it stuck on a broken signal.
+    var pid = sig && sig.from;
+    if (pid && pid !== me.id && room &&
+        (room.players || []).some(function (p) { return p.id === pid; }))
+      rebuildVoicePeer(pid);
+    return true;
+  }
 }
 function handleSignalInner(sig) {
   if (!voiceOn || !roomCode || botMode || spectating) return false;
   var pid = sig.from;
   if (!pid || pid === me.id) return true;
+  var sigSeq = typeof sig.seq === "number" ? sig.seq : 0, sigSid = sig.sid || "";
+  var seen = voiceSeenSeq[pid];
   if (sig.type === "bye") {
+    // A retried bye from before a newer reoffer/offer must not kill the
+    // rebuilt peer (seq orders same-session signals exactly).
+    if (sigSeq && seen && seen.sid === sigSid && sigSeq < seen.seq) return true;
     voiceByeAt[pid] = Math.max(voiceByeAt[pid] || 0, tsMs(sig.createdAt) || serverNow());
+    if (sigSeq) voiceByeSeq[pid] = { sid: sigSid, seq: sigSeq };
+    if (sigSeq) voiceSeenSeq[pid] = { sid: sigSid, seq: Math.max(sigSeq, seen && seen.sid === sigSid ? seen.seq : 0) };
+    delete earlyIce[pid];
     closeVoicePeer(pid); renderVoice(); return true;
   }
-  if ((voiceByeAt[pid] || 0) >= tsMs(sig.createdAt) && tsMs(sig.createdAt)) return true; // trailing signal from old session
+  // Trailing signal from the old session: strictly-before only. The old
+  // >= dropped a reoffer sent in the SAME millisecond as the bye before
+  // it (listen-only upgrade), leaving voice dead until a slow retry.
+  var byeSeq = voiceByeSeq[pid];
+  if (sigSeq && byeSeq && byeSeq.sid === sigSid && sigSeq < byeSeq.seq) return true;
+  if (!sigSeq && tsMs(sig.createdAt) && tsMs(sig.createdAt) < (voiceByeAt[pid] || 0)) return true;
+  if (sigSeq && (!seen || seen.sid !== sigSid || sigSeq > seen.seq))
+    voiceSeenSeq[pid] = { sid: sigSid, seq: sigSeq };
   if (room && !(room.players || []).some(function (p) { return p.id === pid; })) return false; // join race: keep doc, retry via poll
   if (sig.type === "reoffer") {
-    if (me.id < pid) { closeVoicePeer(pid); connectToPeer(pid); }
+    if (me.id < pid) rebuildVoicePeer(pid);
     return true;
   }
-  if ((sig.type === "ice" || sig.type === "answer") && !voicePeers[pid]) return true; // never zombie-create
+  if (sig.type === "ice" && !voicePeers[pid]) {
+    // ICE can beat the offer through Firestore. Buffer it (capped, 60s)
+    // for makePeer instead of dropping it forever; the peer then never
+    // connected even though the offer arrived a moment later.
+    var buf = earlyIce[pid] = (earlyIce[pid] || [])
+      .filter(function (x) { return Date.now() - x.at < 60000; });
+    buf.push({ c: new RTCIceCandidate(JSON.parse(sig.data)), at: Date.now() });
+    if (buf.length > 30) buf.splice(0, buf.length - 30);
+    return true;
+  }
+  if (sig.type === "answer" && !voicePeers[pid]) return true; // stale answer, never zombie-create
   var entry = makePeer(pid);
   if (sig.type === "offer") {
     var _offerDesc = new RTCSessionDescription(JSON.parse(sig.data));
@@ -447,6 +623,7 @@ function recoverMic() {
       }
       return;
     }
+    if (window._iosMicPrimeTimer) { clearTimeout(window._iosMicPrimeTimer); window._iosMicPrimeTimer = null; }
     localStream = stream; var newT0 = stream.getAudioTracks()[0]; if (newT0) newT0.enabled = micOn; // recovery must not unmute a muted user
     var newTrack = stream.getAudioTracks()[0];
     var swaps = Object.keys(voicePeers).map(function (pid) {
@@ -524,7 +701,8 @@ function startVoice(manual) {
     voiceStarting = false;
     toast("Microphone is not supported on this device"); return;
   }
-  var micRequest = (!manual && window._micDeniedAt && Date.now() - window._micDeniedAt < 60000)
+  var micRequest = (!manual && window._micDeniedAt && Date.now() - window._micDeniedAt < 60000 &&
+      !micStreamLive(window._iosMicStream) && !micStreamLive(localStream))
     ? Promise.reject(Object.assign(new Error("Microphone not allowed"), { name: "NotAllowedError" }))
     : getMic();
   micRequest.then(function (stream) {
@@ -547,7 +725,8 @@ function startVoice(manual) {
       _upgradePeers.forEach(function (pid) { sendSignal(pid, "bye", ""); closeVoicePeer(pid); });
       if (voiceSignalUnsub) { voiceSignalUnsub(); voiceSignalUnsub = null; }
     }
-    localStream = stream; voiceOn = true;
+    if (window._iosMicPrimeTimer) { clearTimeout(window._iosMicPrimeTimer); window._iosMicPrimeTimer = null; }
+    localStream = stream; voiceOn = true; _voiceConnectedToasted = false;
     micOn = window._restoreMicOn !== false; window._restoreMicOn = undefined;
     stream.getAudioTracks().forEach(function (t) { t.enabled = micOn; });
     resumeSfxAfterVoice();
@@ -572,12 +751,15 @@ function startVoice(manual) {
     voiceBackupPoll(onSignals, voiceRoom);
     connectVoicePeers();
     _upgradePeers.forEach(function (pid) { if (!(me.id < pid)) sendSignal(pid, "reoffer", ""); });
-    toast("🎙️ Voice connected");
+    // No peer has connected yet at this point; "Voice connected" is only
+    // toasted from markPeerConnected when a peer actually connects.
+    toast(Object.keys(voicePeers).length ? "🎙️ Voice on — connecting…" : "🎙️ Voice on");
     renderVoice();
   }).catch(function (e) {
     window._micDeniedAt = Date.now(); window._restoreMicOn = undefined;
     if (wasListenOnly && attempt === voiceAttempt && roomCode === voiceRoom) {
       voiceStarting = false;
+      stopPrimedMic(localStream); // listen-only in a room keeps no live mic
       toast("🎧 Still listening only — mic blocked" + (e && e.name ? " (" + e.name + ")" : ""));
       renderVoice(); return;
     }
@@ -587,7 +769,8 @@ function startVoice(manual) {
       return;
     }
     voiceStarting = false;
-    localStream = null; voiceOn = true; micOn = false;
+    localStream = null; voiceOn = true; micOn = false; _voiceConnectedToasted = false;
+    stopPrimedMic(null); // listen-only in a room keeps no live mic/indicator
     resumeSfxAfterVoice();
     heartbeat();
     var onSignals2 = function (snap) {
@@ -611,7 +794,15 @@ function startVoice(manual) {
     renderVoice();
   });
 }
-function stopVoice() {
+function stopVoice(hardStop) {
+  // iOS room switch: leaving room A stops voice, then joining room B
+  // auto-starts it with no tap — Safari blocks a fresh getUserMedia, so
+  // the iPad landed listen-only. Keep the mic stream primed (track
+  // disabled, 90s expiry, same as the sound gate) for the next room to
+  // reuse. Explicit voice-off, backgrounding, bots/spectating and any
+  // stop while voice is already off hard-stop the mic as before.
+  var preservePrimed = !hardStop && isIOSVoice() && !botMode && !spectating &&
+    voiceOn && micStreamLive(localStream);
   // Tell peers we are leaving voice (leave / listen-only upgrade /
   // background) so they clean up at once instead of waiting for presence.
   if (voiceOn && roomCode && !botMode && !spectating) {
@@ -619,7 +810,7 @@ function stopVoice() {
   }
   voiceAttempt++; // cancel any pending getUserMedia result
   voiceStarting = false;
-  voiceOn = false;
+  voiceOn = false; _voiceConnectedToasted = false; earlyIce = {};
   if (voiceSignalUnsub) { voiceSignalUnsub(); voiceSignalUnsub = null; }
   if (window._voiceSignalPoll) { clearInterval(window._voiceSignalPoll); window._voiceSignalPoll = null; }
   handledSignals = {};
@@ -627,17 +818,28 @@ function stopVoice() {
   voicePeers = {}; analysers = {}; speakingNow = {};
   resumeSfxAfterVoice();
   heartbeat();
-  if (localStream) { localStream.getTracks().forEach(function (t) { t.stop(); }); if (window._iosMicStream === localStream) window._iosMicStream = null; localStream = null; }
-  if (window._iosMicStream) { window._iosMicStream.getTracks().forEach(function (t) { t.stop(); }); window._iosMicStream = null; } // mic must not stay live after leaving voice
+  if (localStream) {
+    if (preservePrimed) {
+      localStream.getAudioTracks().forEach(function (t) { t.enabled = false; });
+      window._iosMicStream = localStream;
+      window._restoreMicOn = micOn; // a muted user stays muted in the next room
+      armPrimedMicExpiry(localStream, 90000);
+    } else {
+      localStream.getTracks().forEach(function (t) { t.stop(); });
+      if (window._iosMicStream === localStream) window._iosMicStream = null;
+    }
+    localStream = null;
+  }
+  if (!preservePrimed && window._iosMicStream) { window._iosMicStream.getTracks().forEach(function (t) { t.stop(); }); window._iosMicStream = null; if (window._iosMicPrimeTimer) { clearTimeout(window._iosMicPrimeTimer); window._iosMicPrimeTimer = null; } } // mic must not stay live after leaving voice
   renderVoice();
 }
-function toggleVoice() { if (voiceOn) { stopVoice(); toast("Voice disconnected"); } else startVoice(); }
+function toggleVoice() { if (voiceOn) { stopVoice(true); toast("Voice disconnected"); } else startVoice(); }
 /* Android background: mic must not stay live; resume rejoins voice. */
 window.thullaHasActiveSession = function () { return !!(botMode || spectating || roomCode); };
 window.thullaOnBackground = function () {
   if (voiceOn || voiceStarting) {
     window._voiceWasOn = true; window._restoreMicOn = micOn;
-    stopVoice();
+    stopVoice(true); // background: mic must not stay live, primed or not
   }
 };
 window.thullaOnForeground = function () {

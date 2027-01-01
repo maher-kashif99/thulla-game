@@ -21,6 +21,7 @@
     if (typeof window.getMic !== "function") return;
     window.getMic() // synchronous call inside the gesture; promise settles later
       .then(function (stream) {
+        window._micDeniedAt = 0; // a granted mic must not look denied to startVoice
         if (typeof resumeSfxAfterVoice === "function") resumeSfxAfterVoice();
         if (!roomCode || botMode || spectating) {
           // Keep the gesture-acquired stream primed (track disabled, so
@@ -30,13 +31,17 @@
           // primed stream if no room/voice starts within 3 minutes.
           stream.getAudioTracks().forEach(function (t) { t.enabled = false; });
           window._iosMicStream = stream;
-          if (window._iosMicPrimeTimer) clearTimeout(window._iosMicPrimeTimer);
-          window._iosMicPrimeTimer = setTimeout(function () {
-            if (!voiceOn && window._iosMicStream === stream) {
-              stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
-              window._iosMicStream = null;
-            }
-          }, 180000);
+          if (typeof window.armPrimedMicExpiry === "function") {
+            window.armPrimedMicExpiry(stream, 180000);
+          } else {
+            if (window._iosMicPrimeTimer) clearTimeout(window._iosMicPrimeTimer);
+            window._iosMicPrimeTimer = setTimeout(function () {
+              if (!voiceOn && window._iosMicStream === stream) {
+                stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+                window._iosMicStream = null;
+              }
+            }, 180000);
+          }
           toast("Sound enabled — join a room to use voice");
           return;
         }

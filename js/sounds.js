@@ -46,16 +46,32 @@ function noiseBurst(dur, freqFrom, freqTo, gainVal, delay) {
 }
 function tone(freqFrom, freqTo, dur, type, gainVal, delay) {
   if (!speakerOn) return;
-  var ctx = ensureAudio(); if (!ctx || ctx.state !== "running") return;
-  var t = ctx.currentTime + (delay || 0);
-  var osc = ctx.createOscillator(); osc.type = type || "sine";
-  osc.frequency.setValueAtTime(freqFrom, t);
-  osc.frequency.exponentialRampToValueAtTime(Math.max(freqTo, 1), t + dur);
-  var gain = ctx.createGain();
-  gain.gain.setValueAtTime(gainVal, t);
-  gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  osc.connect(gain); gain.connect(ctx.destination);
-  osc.start(t); osc.stop(t + dur + 0.05);
+  var ctx = ensureAudio(); if (!ctx) return;
+  var schedule = function () {
+    if (!speakerOn || ctx.state !== "running") return;
+    var t = ctx.currentTime + (delay || 0);
+    var osc = ctx.createOscillator(); osc.type = type || "sine";
+    osc.frequency.setValueAtTime(freqFrom, t);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(freqTo, 1), t + dur);
+    var gain = ctx.createGain();
+    gain.gain.setValueAtTime(gainVal, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.start(t); osc.stop(t + dur + 0.05);
+  };
+  if (ctx.state === "running") { schedule(); return; }
+  // Bug 39: the ding was dropped whenever the context was suspended/
+  // interrupted (voice session switch, no recent tap): ensureAudio()
+  // starts resume() async, but the old code checked state immediately
+  // and returned. Wait for resume, then play — unless it took so long
+  // the sound would be stale.
+  var askedAt = Date.now();
+  try {
+    var pr = ctx.resume();
+    if (pr && pr.then) pr.then(function () {
+      if (Date.now() - askedAt < 2000) schedule();
+    }).catch(function () {});
+  } catch (e) {}
 }
 function soundCardThrow() { noiseBurst(0.16, 2600, 700, 0.5, 0); tone(220, 140, 0.08, "triangle", 0.12, 0.02); }
 function soundSwipe() { noiseBurst(0.12, 900, 3200, 0.25, 0); }
@@ -139,9 +155,10 @@ function soundBluffShow(honest) {
   else { tone(330, 294, 0.45, "sine", 0.05, 0); tone(262, 262, 0.5, "sine", 0.045, 0.25); }
 }
 function soundNotify() {
-  // Small two-note ding for message / update notifications.
-  tone(987, 987, 0.12, "sine", 0.07, 0);
-  tone(1318, 1318, 0.18, "sine", 0.07, 0.11);
+  // Two-note ding for message / update notifications. Gain raised from
+  // 0.07 (inaudible on phone speakers, bug 39) to a clear but soft level.
+  tone(987, 987, 0.14, "sine", 0.18, 0);
+  tone(1318, 1318, 0.22, "sine", 0.18, 0.12);
 }
 function soundWin() {
   [523, 659, 784, 1046].forEach(function (f, i) { tone(f, f, 0.22, "triangle", 0.16, i * 0.14); });
