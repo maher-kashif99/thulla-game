@@ -71,18 +71,20 @@
   .trick-label { font-size:12px; opacity:.8; margin-bottom:6px; }
   @keyframes pop { 0% { transform:scale(.85) translateY(10px); opacity:.85; }
     100% { transform:scale(1) translateY(0); opacity:1; } }
-  /* Simple clean cards (v12.8): white always, big corner rank+suit,
-     one large centre suit for every rank — no pip clutter. */
-  .pcard { width:56px; height:80px; background:#fff; border-radius:10px; color:#111; position:relative; overflow:hidden;
-    font-weight:800; font-size:17px; box-shadow:0 3px 8px rgba(0,0,0,.45); margin:0 auto 3px; border:1px solid #d1d5db; opacity:1; }
-  .pcard .corner{position:absolute;left:5px;top:4px;line-height:.95;text-align:center;font-size:16px;font-weight:900;min-width:17px;z-index:2}
-  .pcard .corner small{display:block;font-size:12px;line-height:1}
-  .pcard .corner.r10{letter-spacing:-1px;font-size:14px}
-  .pcard .corner.br{left:auto;top:auto;right:5px;bottom:4px;transform:rotate(180deg)}
-  .pcard .center{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:32px;line-height:1}
-  body.card-size-s .pcard .center{font-size:26px} body.card-size-s .pcard .corner{font-size:14px}
-  body.card-size-l .pcard .center{font-size:40px} body.card-size-l .pcard .corner{font-size:19px}
-  .pcard.red { color:#c62828; }
+  /* Screenshot card design (v12.21): cream-white rounded card, serif
+     rank with a small suit below it, one large centre suit, mirrored
+     bottom-right corner — clean, no pip clutter. */
+  .pcard { width:56px; height:80px; background:linear-gradient(160deg,#fffef9,#fffaf0); border-radius:11px; color:#14161a; position:relative; overflow:hidden;
+    font-family:Georgia,'Times New Roman',Times,serif; font-weight:700; font-size:17px;
+    box-shadow:0 3px 8px rgba(0,0,0,.45); margin:0 auto 3px; border:1px solid #e3dccb; opacity:1; }
+  .pcard .corner{position:absolute;left:6px;top:5px;line-height:.95;text-align:center;font-size:18px;font-weight:700;min-width:17px;z-index:2}
+  .pcard .corner small{display:block;font-size:11px;line-height:1;margin-top:2px}
+  .pcard .corner.r10{letter-spacing:-1.5px;font-size:15px}
+  .pcard .corner.br{left:auto;top:auto;right:6px;bottom:5px;transform:rotate(180deg)}
+  .pcard .center{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:34px;line-height:1}
+  body.card-size-s .pcard .center{font-size:28px} body.card-size-s .pcard .corner{font-size:15px}
+  body.card-size-l .pcard .center{font-size:42px} body.card-size-l .pcard .corner{font-size:21px}
+  .pcard.red { color:#c8102e; }
   .pcard.thulla { outline:3px solid #ff5252; }
   .hand-label { font-size:14px; margin:6px 2px; display:flex; justify-content:space-between; }
   .hand { display:flex; flex-wrap:wrap; gap:7px; justify-content:center;
@@ -116,7 +118,7 @@
   .pcard.back .bname{font-size:11px;font-weight:800;letter-spacing:2px;border-bottom:1px solid #d4af37;padding-bottom:2px;margin-top:3px}
   .trick .pcard { width:56px; height:80px; opacity:1; margin-left:auto; margin-right:auto; }
   .hand .pcard.selected { transform:translateY(-18px) scale(1.1);
-    background:#fff;
+    background:linear-gradient(160deg,#fffef9,#fffaf0);
     border:4px solid #ff1744; outline:3px solid #ffd54d; outline-offset:2px;
     box-shadow:0 0 0 3px rgba(255,23,68,.45),0 0 22px rgba(255,213,77,.95),0 16px 26px rgba(0,0,0,.55); }
   body.card-size-s .hand .pcard { width:46px; height:66px; font-size:15px; }
@@ -139,7 +141,7 @@
   .chat-box .msg b { color:#ffd54d; }
   .hand .pcard { width:56px; height:80px; cursor:pointer; transition:transform .12s; }
   .hand .pcard.legal { outline:3px solid #ffd54d; transform:translateY(-6px); }
-  .hand .pcard.illegal { opacity:1; background:#fff; } /* playable = gold border only; others stay white/clear */
+  .hand .pcard.illegal { opacity:1; background:linear-gradient(160deg,#fffef9,#fffaf0); } /* playable = gold border only; others stay cream/clear */
   .turn-banner { text-align:center; font-weight:800; font-size:17px; color:#ffd54d;
     min-height:24px; margin-bottom:8px; }
   .voice-bar { display:flex !important; gap:8px; margin-bottom:8px; position:sticky; top:8px; z-index:50; background:rgba(3,40,24,.92); padding:6px; border-radius:14px; }
@@ -244,7 +246,10 @@ body { min-height: 100dvh; }
   .hand { gap: 5px; padding: 24px 2px 8px; }
   .hand .pcard, .trick .pcard { width: 48px; height: 68px; }
   body.card-size-l .hand .pcard { width: 58px; height: 82px; }
-  .pcard .center { font-size: 26px; }
+  .pcard .center { font-size: 29px; }
+  .pcard .corner { font-size: 16px; left: 5px; top: 4px; }
+  .pcard .corner.br { right: 5px; bottom: 4px; }
+  .pcard .corner.r10 { font-size: 13px; }
   .trick { gap: 6px; }
   .trick .slot { flex-basis: 56px; width: 56px; }
   .table { min-height: 0; padding: 10px 8px; }
