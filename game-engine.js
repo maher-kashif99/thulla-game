@@ -317,6 +317,23 @@
     state.lastTrick = (state.lastTrick || []).filter(function (t) { return t.pid !== pid; });
     var active = activePlayers(state);
     if (active.length <= 1) {
+      // Remaining player with an EMPTY hand is safe, not Bhabhi: the
+      // leaver is last. (Mid-trick leave while the other just emptied.)
+      if (active.length === 1 && active[0].hand.length === 0) {
+        active[0].out = true;
+        if (state.finishOrder.indexOf(active[0].id) === -1) {
+          active[0].finish = state.finishOrder.length + 1;
+          state.finishOrder.push(active[0].id);
+        }
+        state.leftOrder.slice().reverse().forEach(function (id) {
+          if (state.finishOrder.indexOf(id) === -1) state.finishOrder.push(id);
+        });
+        state.status = "finished";
+        state.bhabhi = state.leftOrder.length ? state.leftOrder[state.leftOrder.length - 1] : pid;
+        state.turn = state.players.findIndex(function (p) { return p.id === active[0].id; });
+        state.event = player.name + " left the game — " + active[0].name + " is safe!";
+        return state;
+      }
       // Last remaining player is Bhabhi; leavers rank after, reverse order.
       if (active.length === 1 && state.finishOrder.indexOf(active[0].id) === -1) {
         active[0].finish = state.finishOrder.length + 1;
