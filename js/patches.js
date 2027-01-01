@@ -78,7 +78,8 @@
   /* 7. Away removal backup if the player chosen to run it was also offline */
   setInterval(function () {
     if (botMode || spectating || !room || room.status !== "playing" || !turnWatch.since) return;
-    var g = room.game, tp = g.players[g.turn];
+    var g = room.game; if (!g || g.status !== "playing" || !g.players) return;
+    var tp = g.players[g.turn]; if (!tp) return;
     if (turnWatch.key !== roomCode + ":" + g.version + ":" + g.turn || tp.id === me.id) return;
     var rank = g.players.findIndex(function (p) { return p.id === me.id; });
     if (rank < 0 || Date.now() < thullaLockUntil || Date.now() - turnWatch.since < 45000 + rank * 5000) return;
@@ -86,8 +87,9 @@
     // player back online / room just active / voice connected = present.
     var dir2 = (window.playersDir || {})[tp.id];
     var stillOffline = !(room.players || []).some(function (p) { return p.id === tp.id; }) ||
-      (dir2 && serverNow() - tsMs(dir2.onlineAt) > ONLINE_WINDOW_MS);
-    var recent2 = Date.now() - (room.updatedAt || room.createdAt || 0) < 60000;
+      !dir2 || serverNow() - tsMs(dir2.onlineAt) > ONLINE_WINDOW_MS;
+    var _age2 = Date.now() - (room.updatedAt || room.createdAt || 0);
+    var recent2 = _age2 >= 0 && _age2 < 60000; // future updatedAt (fast clock) is not activity
     var voice2 = !!(typeof voicePeers !== "undefined" && voicePeers[tp.id] && voicePeers[tp.id].pc &&
       voicePeers[tp.id].pc.connectionState === "connected");
     if (!stillOffline || recent2 || voice2) { turnWatch = { key: "", since: 0 }; return; }

@@ -34,8 +34,9 @@ function renderBluff(game) {
     : turnPlayer ? (spectating ? "👀 " : "▶ ") + turnPlayer.name : "";
   var meP = game.players[myIdx];
   var handKey = meP ? meP.hand.join(",") : "";
-  var newBluffGame = bluffSelVer && (game.version - bluffSelVer > 1 || game.version < bluffSelVer);
-  if (newBluffGame || handKey !== bluffSelHandKey) { bluffSelected = []; bluffSelHandKey = handKey; }
+  // Clear selection only when my hand actually changes. A version jump
+  // (two quick bot moves) must not wipe a selection mid-pick.
+  if (handKey !== bluffSelHandKey) { bluffSelected = []; bluffSelHandKey = handKey; }
   bluffSelVer = game.version;
   bluffSelected = bluffSelected.filter(function (i) { return meP && i >= 0 && i < meP.hand.length; });
   ($("hand-count")||{}).textContent = meP ? (meP.out ? "✅ Safe #" + (meP.finish || "") : meP.hand.length + (meP.hand.length === 1 ? " card" : " cards")) : "";

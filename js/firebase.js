@@ -592,7 +592,7 @@ function pollLobbyData() {
   window._lobbyPollAt = Date.now(); window._lobbyPolling = true;
   Promise.all([
     db.collection("players").get({ source: "server" }).then(function (snap) { window._playersLiveAt = Date.now(); applyPlayers(snap); }),
-    db.collection("rooms").get({ source: "server" }).then(processRoomsSnapshot)
+    db.collection("rooms").get({ source: "server" }).then(function (snap) { window._roomsLiveAt = Date.now(); processRoomsSnapshot(snap); })
   ]).catch(function () {}).finally(function () { window._lobbyPolling = false; });
 }
 var moveSyncPending = 0, moveSyncSettledAt = 0;
@@ -818,7 +818,19 @@ function deleteStaleRoom(code) {
   var now = Date.now();
   if (_staleRoomDeletedAt[code] && now - _staleRoomDeletedAt[code] < 60000) return;
   _staleRoomDeletedAt[code] = now;
-  db.collection("rooms").doc(code).delete().catch(function () {});
+  // Transactional recheck: the snapshot that decided "stale" may be cached
+  // or raced by a join/chat. Only delete if still stale on the server.
+  var ref = db.collection("rooms").doc(code);
+  db.runTransaction(function (tx) {
+    return tx.get(ref).then(function (doc) {
+      if (!doc.exists) return;
+      var r = doc.data();
+      if (r.type === "dm") return;
+      var age = Date.now() - (r.updatedAt || r.createdAt || 0);
+      var empty = !(r.players || []).length;
+      if (age > 10 * 60 * 1000 || (empty && age > 2 * 60 * 1000)) tx.delete(ref);
+    });
+  }).catch(function () {});
 }
 /* Host offline for over 2 minutes? Unknown host (presence not loaded
    yet) is NOT stale, so a fresh room never flickers or gets deleted

@@ -157,12 +157,20 @@ function botThullaHard(game, pid) {
   if (legal.length < 2) return legal[0] || null;
   var base = botThullaSmart(game, pid, (game.botMem || {}).voids || {});
   var totals = legal.map(function (c) { return c === base ? -0.5 : 0; });
+  var counts = legal.map(function () { return 0; });
   var end = Date.now() + (window.botThinkMs || 150);
-  for (var s = 0; s < 160 && (s < 4 || Date.now() < end); s++) {
+  // Deadline checked inside the sample too (was: 4 forced full samples,
+  // up to ~600ms synchronous UI block on slow phones). Averages keep a
+  // partial final sample fair.
+  for (var s = 0; s < 160 && (s < 1 || Date.now() < end); s++) {
     var world = botSampleWorld(game, pid);
-    for (var i = 0; i < legal.length; i++) totals[i] += botRollout(botClone(world), pid, legal[i]);
+    for (var i = 0; i < legal.length; i++) {
+      if (s >= 1 && Date.now() >= end) break;
+      totals[i] += botRollout(botClone(world), pid, legal[i]); counts[i]++;
+    }
   }
-  return legal[totals.indexOf(Math.min.apply(null, totals))];
+  var avgs = totals.map(function (t, i) { return counts[i] ? t / counts[i] : t; });
+  return legal[avgs.indexOf(Math.min.apply(null, avgs))];
 }
 
 function botChoose(game, pid) {
@@ -329,6 +337,7 @@ function startBotGame() {
   stopVoice(); // voice is for real rooms only, never bot games
   botMode = true;
   var players = [{ id: me.id, name: me.name || "You", username: me.username, photo: me.photo || "" }];
+  botCount = Math.max(1, Math.min(7, botCount || 1));
   for (var i = 0; i < botCount; i++) {
     players.push({ id: "bot" + (i + 1), name: BOT_NAMES[i], username: "", photo: "" });
   }
@@ -352,7 +361,20 @@ function scheduleBots() {
     try {
       if (room.game.type === "bluff") { var mv = botBluffChoose(room.game, tp.id); submitBluff(mv.action, tp.id, mv.cards, mv.claim); }
       else submitMove(tp.id, botChoose(room.game, tp.id));
-    } catch (e) {}
+    } catch (e) {
+      // Fallback legal move: a deterministic bot error must not freeze the
+      // game in a 2.5s watchdog loop forever.
+      try {
+        if (room.game.type === "bluff") {
+          var bg = room.game, bp = bg.players[bg.turn];
+          if (bg.lastPlay && bg.lastPlay.pid !== tp.id) submitBluff("pass", tp.id);
+          else if (bp && bp.hand.length) submitBluff("play", tp.id, [bp.hand[0]], E.rankOf(bp.hand[0]));
+        } else {
+          var legal0 = E.legalCards(room.game, tp.id);
+          if (legal0.length) submitMove(tp.id, legal0[0]);
+        }
+      } catch (e2) {}
+    }
     // Watchdog: if the bot move did not land, try again instead of stalling forever.
     setTimeout(function () {
       if (botMode && room && room.game && room.game.status === "playing") {
@@ -433,14 +455,16 @@ setInterval(function () {
   var g = room.game;
   if (g.status !== "playing") { if (banner) banner.classList.add("hidden"); return; }
   var turnPlayer = g.players[g.turn];
+  if (!turnPlayer) { if (banner) banner.classList.add("hidden"); return; }
   var inRoom = (room.players || []).some(function (p) { return p.id === turnPlayer.id; });
   var dir = (window.playersDir || {})[turnPlayer.id];
-  var offline = dir && (serverNow() - tsMs(dir.onlineAt) > ONLINE_WINDOW_MS);
+  var offline = !dir || (serverNow() - tsMs(dir.onlineAt) > ONLINE_WINDOW_MS);
   // Presence alone must never end a live game: iPad Safari heartbeat can
   // lag/throttle (or pagehide marks offline) while the player is actively
   // playing and voice-connected. Recent room activity (a move/chat just
   // happened) or a connected voice peer proves they are present.
-  var recentActivity = Date.now() - (room.updatedAt || room.createdAt || 0) < 60000;
+  var _age = Date.now() - (room.updatedAt || room.createdAt || 0);
+  var recentActivity = _age >= 0 && _age < 60000; // future updatedAt is not activity
   var voiceAlive = !!(voicePeers[turnPlayer.id] && voicePeers[turnPlayer.id].pc &&
     voicePeers[turnPlayer.id].pc.connectionState === "connected");
   var away = (!inRoom || offline) && !recentActivity && !voiceAlive;

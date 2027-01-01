@@ -91,12 +91,15 @@ function startDmListener() {
       });
       dmThreads = next; first = false;
       renderDmBadge(); renderInbox();
-      if (chatOpenId) { renderDmThread(false); markDmRead(chatOpenId); }
+      if (chatOpenId) { renderDmThread(false); if (!document.hidden) markDmRead(chatOpenId); }
       fresh.forEach(function (t) {
         var who = (t.participantNames || {})[t.lastFrom] || "A friend";
-        toast("💬 " + who + ": " + String(t.lastText || "").slice(0, 60));
-        soundNotify();
-        notify("💬 " + who, String(t.lastText || "").slice(0, 120), t.lastFrom);
+        if (document.hidden) {
+          notify("💬 " + who, String(t.lastText || "").slice(0, 120), t.lastFrom);
+        } else {
+          toast("💬 " + who + ": " + String(t.lastText || "").slice(0, 60));
+          soundNotify();
+        }
       });
     }, function () { /* offline/quota: DMs simply stay as last seen */ });
   lobbyUnsubs.push(function () {

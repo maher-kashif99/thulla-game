@@ -129,13 +129,15 @@ function enterRoom() {
     if (roomCode !== enteredCode || botMode || spectating) return;
     db.collection("rooms").doc(enteredCode).get({ source: "server" }).then(function (doc) {
       if (roomCode !== enteredCode) return;
-      if (doc.exists) { missingChecks = 0; room = doc.data(); renderRoom(); return; }
+      if (doc.exists) { missingChecks = 0; missingTimer = null; room = doc.data(); renderRoom(); return; }
       // Truly gone only after repeated server checks over ~10 seconds.
       if (++missingChecks < 5) { missingTimer = setTimeout(verifyRoomGone, 2000); return; }
+      missingTimer = null;
       toast("Room closed"); leaveRoom(false);
     }).catch(function () {
       if (roomCode !== enteredCode) return;
       if (++missingChecks < 5) missingTimer = setTimeout(verifyRoomGone, 2000);
+      else missingTimer = null; // chain ended: a later deletion must re-arm verify
     });
   }
   if (!botMode && !spectating) setTimeout(function () { if (!voiceOn && roomCode === enteredCode && !botMode && !spectating) startVoice(); }, 600);
@@ -163,6 +165,8 @@ function enterRoom() {
         (fresh.bluffDecks || 1) === (room.bluffDecks || 1) &&
         fresh.hostId === room.hostId) {
       room.emoji = fresh.emoji; room.chat = fresh.chat;
+      room.updatedAt = fresh.updatedAt; room.hostName = fresh.hostName;
+      room.private = fresh.private; room.gameType = fresh.gameType;
       wireEmojiChat(); renderChat();
       if (room.emoji && room.emoji.at > lastEmojiAt) {
         lastEmojiAt = room.emoji.at;
@@ -186,10 +190,11 @@ function removePlayerFromRoom(code, pid, expectedVersion) {
       if (!doc.exists) return;
       var r = doc.data();
       if (expectedVersion != null && (!r.game || r.game.version !== expectedVersion)) return;
-      // Away-removal only: room activity in the last 45s (move/chat) means
-      // the game is live; never remove on stale presence alone. Explicit
-      // leave passes expectedVersion=null and is unaffected.
-      if (expectedVersion != null && Date.now() - (r.updatedAt || r.createdAt || 0) < 45000) return;
+      // No updatedAt activity guard here: expectedVersion already aborts
+      // if any move landed since the away watch started, and chat/emoji
+      // refreshing updatedAt let a chatting room block removal forever
+      // (false "removed" toast every cycle). Presence+activity grace is
+      // enforced by the away timers before this is called.
       var players = (r.players || []).filter(function (p) { return p.id !== pid; });
       if (!players.length) { tx.delete(ref); return; }
       var upd = { players: players, updatedAt: Date.now() };
