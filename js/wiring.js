@@ -256,32 +256,29 @@ document.querySelectorAll("[data-cardsize]").forEach(function (b) {
 (function () {
   document.body.classList.remove("card-size-s", "card-size-l"); // Medium is the standard size
 })();
-function renderNotifyToggle() {
-  var on = localStorage.getItem("thulla-notify") === "on";
-  $("notify-toggle").textContent = on ? "🔔 Notifications: ON" : "🔔 Notifications: OFF";
-}
-$("notify-toggle").onclick = function () {
-  var on = localStorage.getItem("thulla-notify") === "on";
-  if (on) { localStorage.setItem("thulla-notify", "off"); renderNotifyToggle(); return; }
-  if (!("Notification" in window)) { toast("Notifications are not supported here"); return; }
-  Notification.requestPermission().then(function (perm) {
-    if (perm === "granted") {
-      localStorage.setItem("thulla-notify", "on");
-      toast("Notifications on — you will know when friends come online"); notify("Thulla Game", "Notifications are on 🔔");
-    } else toast("Notification permission was not granted");
-    renderNotifyToggle();
-  });
-};
-renderNotifyToggle();
+/* Notifications are on by default — there is no toggle button. Browsers
+   still need one permission grant, so ask on the first tap/click (a user
+   gesture Safari/Chrome accept) instead of a settings button. If the user
+   already granted or denied, this never prompts again. */
+(function () {
+  if (!("Notification" in window) || Notification.permission !== "default") return;
+  var asked = false;
+  function askNotifyPermission() {
+    if (asked) return;
+    asked = true;
+    document.removeEventListener("pointerdown", askNotifyPermission, true);
+    try {
+      var req = Notification.requestPermission();
+      if (req && req.catch) req.catch(function () {});
+    } catch (e) {}
+  }
+  document.addEventListener("pointerdown", askNotifyPermission, true);
+})();
 /* ---------- side drawer menu ---------- */
 function openDrawer(open) {
   $("drawer").classList.toggle("open", open);
   $("drawer-overlay").classList.toggle("open", open);
-  if (open) {
-    refreshDrawerProfile();
-    ($("menu-notify")||{}).textContent = "🔔 Notifications: " +
-      (localStorage.getItem("thulla-notify") === "on" ? "ON" : "OFF");
-  }
+  if (open) refreshDrawerProfile();
 }
 $("menu-btn").onclick = function () { openDrawer(true); };
 $("drawer-overlay").onclick = function () { openDrawer(false); };
@@ -292,7 +289,6 @@ $("menu-password").onclick = function () {
   setTimeout(function () { $("settings-current-pin").focus(); }, 150);
   toast("Enter current + new password and tap Save Settings");
 };
-($("menu-notify")||{}).onclick = function () { $("notify-toggle").click(); setTimeout(function(){openDrawer(true);},400); };
 var pr = $("players-refresh"); if (pr) pr.onclick = function () { heartbeat(); pollLobbyData(); toast("Refreshing players…"); };
 $("menu-bots").onclick = function () { openDrawer(false); openBotOptions(); };
 var ms = $("menu-shop"); if (ms) ms.onclick = function () { openDrawer(false); if (!requireLogin()) return; renderShop(); $("shop-overlay").classList.remove("hidden"); $("shop-overlay").style.display = "block"; };

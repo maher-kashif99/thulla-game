@@ -429,7 +429,8 @@ function showNextInvite() {
 
 var prevOnlineIds = null;
 function notify(title, body, chatPid) {
-  if (localStorage.getItem("thulla-notify") !== "on") return;
+  // Notifications are on by default (no toggle button); the browser
+  // permission below is the only gate.
   if (!("Notification" in window) || Notification.permission !== "granted") return;
   try {
     var n = new Notification(title, { body: body, icon: "icon-192.png" });
