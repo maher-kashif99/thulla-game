@@ -738,6 +738,7 @@ function startVoice(manual) {
     }
     if (window._iosMicPrimeTimer) { clearTimeout(window._iosMicPrimeTimer); window._iosMicPrimeTimer = null; }
     localStream = stream; voiceOn = true; _voiceConnectedToasted = false;
+    window._micDeniedAt = 0; // a granted mic clears any earlier denial window
     micOn = window._restoreMicOn !== false; window._restoreMicOn = undefined;
     stream.getAudioTracks().forEach(function (t) { t.enabled = micOn; });
     resumeSfxAfterVoice();
@@ -767,18 +768,20 @@ function startVoice(manual) {
     toast(Object.keys(voicePeers).length ? "🎙️ Voice on — connecting…" : "🎙️ Voice on");
     renderVoice();
   }).catch(function (e) {
+    // A superseded attempt (left the room, switched rooms, or a newer
+    // attempt started) must not mark the mic denied for the current one.
+    if (attempt !== voiceAttempt || roomCode !== voiceRoom || botMode || spectating) {
+      if (attempt === voiceAttempt) voiceStarting = false;
+      return;
+    }
     window._micDeniedAt = Date.now(); window._restoreMicOn = undefined;
-    if (wasListenOnly && attempt === voiceAttempt && roomCode === voiceRoom) {
+    if (wasListenOnly) {
       voiceStarting = false;
       stopPrimedMic(localStream); // listen-only in a room keeps no live mic
       toast("🎧 Still listening only — mic blocked" + (e && e.name ? " (" + e.name + ")" : ""));
       renderVoice(); return;
     }
     // Listen-only mode: join voice without mic so others can still be heard
-    if (attempt !== voiceAttempt || roomCode !== voiceRoom || botMode || spectating) {
-      if (attempt === voiceAttempt) voiceStarting = false;
-      return;
-    }
     voiceStarting = false;
     localStream = null; voiceOn = true; micOn = false; _voiceConnectedToasted = false;
     stopPrimedMic(null); // listen-only in a room keeps no live mic/indicator

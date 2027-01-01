@@ -438,8 +438,54 @@ var myPresenceSession = (function () {
     return fresh;
   } catch (e) { return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10); }
 })();
+/* Per-tab liveness (localStorage only, zero Firestore writes). Tabs of one
+   browser share myPresenceSession, so closing one tab must not zero the
+   shared presence while a sibling tab is still open. Each live tab refreshes
+   its own local key from heartbeat(); markOfflineNow skips the Firestore
+   offline write when another live tab of this session remains. That sibling
+   marks offline when the last tab closes. */
+var myPresenceTab = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+var PRESENCE_TAB_PREFIX = "thulla-presence-tab:";
+var PRESENCE_TAB_ALIVE_MS = 90000; // > background timer throttling, < ONLINE_WINDOW_MS
+function parsePresenceTab(raw) {
+  try { var t = JSON.parse(raw || "null"); return t && typeof t === "object" ? t : null; }
+  catch (e) { return null; }
+}
+function registerPresenceTab() {
+  try {
+    var now = Date.now(), cut = now - PRESENCE_TAB_ALIVE_MS;
+    for (var i = localStorage.length - 1; i >= 0; i--) {
+      var k = localStorage.key(i);
+      if (!k || k.indexOf(PRESENCE_TAB_PREFIX) !== 0) continue;
+      if (k.slice(PRESENCE_TAB_PREFIX.length) === myPresenceTab) continue;
+      var t = parsePresenceTab(localStorage.getItem(k));
+      if (!t || !(t.at > cut) || t.at > now + 5000) localStorage.removeItem(k);
+    }
+    localStorage.setItem(PRESENCE_TAB_PREFIX + myPresenceTab,
+      JSON.stringify({ sid: myPresenceSession, at: now }));
+  } catch (e) {}
+}
+function unregisterPresenceTab() {
+  try { localStorage.removeItem(PRESENCE_TAB_PREFIX + myPresenceTab); } catch (e) {}
+}
+function siblingPresenceTabAlive() {
+  try {
+    var now = Date.now(), cut = now - PRESENCE_TAB_ALIVE_MS, alive = false;
+    for (var i = localStorage.length - 1; i >= 0; i--) {
+      var k = localStorage.key(i);
+      if (!k || k.indexOf(PRESENCE_TAB_PREFIX) !== 0) continue;
+      if (k.slice(PRESENCE_TAB_PREFIX.length) === myPresenceTab) continue;
+      var t = parsePresenceTab(localStorage.getItem(k));
+      if (!t || !(t.at > cut) || t.at > now + 5000) { localStorage.removeItem(k); continue; }
+      if (t.sid === myPresenceSession) alive = true;
+    }
+    return alive;
+  } catch (e) { return false; }
+}
 function heartbeat() {
   if (!me.name) return;
+  window._presenceClosed = false;
+  registerPresenceTab();
   var myRoom = (botMode || spectating || window._creatingRoom) ? "" : (roomCode || "");
   var myVoice = (voiceOn && roomCode && !botMode && !window._creatingRoom) ? roomCode : "";
   var stamp = (!OFFLINE && firebase.firestore.FieldValue) ? firebase.firestore.FieldValue.serverTimestamp() : serverNow();
@@ -448,9 +494,14 @@ function heartbeat() {
     onlineAt: stamp, room: myRoom, voice: myVoice, sessions: {}
   };
   payload.sessions[myPresenceSession] = { onlineAt: stamp, room: myRoom, voice: myVoice };
-  // Photo data-URL is big: only rewrite it when it actually changed.
-  if (window._hbPhoto !== (me.photo || "")) { payload.photo = me.photo || ""; window._hbPhoto = me.photo || ""; }
-  var sig = me.id + "|" + myPresenceSession + "|" + payload.name + "|" + payload.username + "|" + payload.room + "|" + payload.voice + "|" + ("photo" in payload ? "p" : "");
+  // Photo data-URL is big: only rewrite it when it actually changed. A
+  // photo change also clears the dedupe signature so the very next write
+  // carries it (putting "photo included" in sig flipped the signature on
+  // the following heartbeat and cost one extra write every session).
+  if (window._hbPhoto !== (me.photo || "")) {
+    payload.photo = me.photo || ""; window._hbPhoto = me.photo || ""; window._hbSig = "";
+  }
+  var sig = me.id + "|" + myPresenceSession + "|" + payload.name + "|" + payload.username + "|" + payload.room + "|" + payload.voice;
   // Same state: one write a minute is enough. Every heartbeat write is
   // delivered to every friend's players listener (quota), so unchanged
   // presence must not rewrite every 45s. A state change (room/voice/
@@ -464,9 +515,22 @@ function heartbeat() {
 setInterval(heartbeat, 20000); // checks often, writes at most 1/min unless state changed
 function resetHeartbeatSig() { window._hbSig = ""; window._hbAt = 0; window._hbPhoto = undefined; }
 function markOfflineNow(idOverride) {
+  if (window._presenceClosed) return; // beforeunload + pagehide fire together
+  window._presenceClosed = true;
+  // A cancelled navigation must not leave this tab marked closed.
+  setTimeout(function () { window._presenceClosed = false; }, 1500);
   window._hbSig = ""; window._hbAt = 0; // bfcache return must re-heartbeat at once
-  var id = idOverride || me.id;
+  // beforeunload/pagehide call markOfflineNow(event) unless wrapped; only a
+  // real id string may override. Passing the Event object to .doc() threw
+  // synchronously, so the unload offline write never ran.
+  var id = (typeof idOverride === "string" && idOverride) ? idOverride : me.id;
+  // Remove our own tab FIRST: if two sibling tabs close together, at least
+  // the last one sees no live sibling and writes the offline marker.
+  unregisterPresenceTab();
   if (!id || OFFLINE || (!idOverride && !me.name)) return;
+  // Another live tab of this browser shares myPresenceSession: leave the
+  // shared Firestore presence alone; it will mark offline when it closes.
+  if (siblingPresenceTabAlive()) return;
   var ref = db.collection("players").doc(id);
   /* Only the session that currently owns presence may mark it offline.
      A stale tab/page (or the old page during an update redirect) must
@@ -487,8 +551,8 @@ function markOfflineNow(idOverride) {
     });
   }).catch(function () {});
 }
-window.addEventListener("beforeunload", markOfflineNow);
-window.addEventListener("pagehide", markOfflineNow);
+window.addEventListener("beforeunload", function () { markOfflineNow(); });
+window.addEventListener("pagehide", function () { markOfflineNow(); });
 
 var lobbyUnsubs = [];
 function isServerSnap(d) { return !!(d && d.metadata && !d.metadata.fromCache && !d.metadata.hasPendingWrites); }
@@ -749,7 +813,9 @@ function showNextInvite() {
   currentInvite = list[0];
   if (currentInvite.type === "reservation") {
     $("invite-text").textContent = currentInvite.fromName + " is waiting for you and wants to play with you!";
-    $("invite-accept").textContent = currentInvite.roomCode ? "Leave & Join" : "Leave Room";
+    $("invite-accept").textContent = currentInvite.roomCode
+      ? ((roomCode && !botMode && !spectating) ? "Leave & Join" : "Join Room")
+      : "Leave Room";
     $("invite-decline").textContent = "Ignore";
   } else {
     $("invite-text").textContent = currentInvite.fromName + " invited you to play " + (currentInvite.gameType === "bluff" ? "Bluff" : "Thulla") + "!";
@@ -1140,6 +1206,7 @@ function refreshPresenceAges() {
 setInterval(function () { if (me.name && !document.hidden) refreshPresenceAges(); }, 5000);
 setInterval(function(){ if (!document.hidden && me.name && (Date.now() - (window._playersLiveAt || 0) > 50000 || Date.now() - (window._roomsLiveAt || 0) > 50000)) pollLobbyData(); }, 25000);
 function refreshNow() {
+  window._presenceClosed = false;
   if (Date.now() - (window._refreshAt || 0) < 3000) return;
   window._refreshAt = Date.now();
   resetHeartbeatSig(); // returning to the app must reclaim presence now, not after the 60s dedupe
@@ -1571,6 +1638,16 @@ function sendReservation(toId) {
   // No codeless reservation from a still-creating skeleton room: the
   // other player would leave their room with nowhere to join.
   if (window._creatingRoom) { toast("Room is being created — reserve in a moment"); return; }
+  // Reserve means "come join me where I am waiting". A player mid-game
+  // (real room, bot game or spectating) is not waiting: accepting would
+  // try to join a room that rejects new players, land at home alone, or
+  // drop the friend into a bot/spectated room that cannot take them.
+  if (botMode || spectating || (roomCode && room && room.status === "playing")) {
+    toast("Finish or leave your game before reserving a player"); return;
+  }
+  if (roomCode && room && room.status === "lobby" && (room.players || []).length >= 8) {
+    toast("Your room is full (8 players) — free a seat before reserving"); return;
+  }
   var ignoreUntil = reserveIgnoreUntil(toId);
   if (ignoreUntil) {
     toast("This player ignored your reservation — try again in " +

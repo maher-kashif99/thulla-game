@@ -180,10 +180,12 @@ function joinRoom(code, opts) {
     if (joinBtn) { joinBtn.disabled = false; joinBtn.textContent = joinBtnText; }
     toast("Could not join room."); return Promise.resolve(false);
   }
-  // Validate first (cache-first read is fine: the transaction below is
-  // authoritative). The previous room/bot game is only left AFTER the
-  // join transaction succeeds, so a failed join loses nothing.
-  return withTimeout(ref.get(), 12000, "join-timeout").then(function (pre) {
+  // Validate against the SERVER copy first: a cached pre-read used to reject
+  // a valid join ("Room is full" / "Game already started" / "Room not found")
+  // from an old local snapshot before the authoritative transaction ran.
+  // The previous room/bot game is only left AFTER the join transaction
+  // succeeds, so a failed join loses nothing.
+  return withTimeout(ref.get({ source: "server" }), 12000, "join-timeout").then(function (pre) {
     if (!pre.exists) throw new Error("Room not found. Check the code.");
     var pr = pre.data(), pp = pr.players || [];
     if (pr.type === "dm") throw new Error("Room not found. Check the code.");
@@ -232,7 +234,11 @@ function joinRoom(code, opts) {
           err.hostId = r.hostId;
           return err;
         }
-        if (!permitted && r.private) throw requestRequired(); // became private meanwhile
+        // Recompute permission from the transaction's own copy. The pre-read
+        // may have cached "already a member" or an old hostId; trusting it
+        // here could bypass the private-room / host-present gate.
+        var txPermitted = !!(opts && (opts.viaInvite || opts.viaRequest));
+        if (!txPermitted && r.hostId !== myId && r.private) throw requestRequired(); // became private meanwhile
         // Finished room: new friend joins for the next game; host Play Again
         // deals them in (playAgain reads r.players). Only a live game blocks.
         if (r.status !== "lobby" && r.status !== "finished") throw new Error("Game already started in this room.");
@@ -241,7 +247,7 @@ function joinRoom(code, opts) {
           players.push({ id: myId, name: myName, username: myUsername, photo: myPhoto, joinedAt: serverNow() });
           tx.update(ref, { players: players, updatedAt: serverNow() });
         }
-        if (permitted || r.hostId === myId) { addMe(); return; }
+        if (txPermitted || r.hostId === myId) { addMe(); return; }
         // Server recheck: host present in THIS room at join time (any
         // session of their account), or any member present = live room.
         // Presence used to be one flapping room field, so a host in the
@@ -305,8 +311,12 @@ function joinRoom(code, opts) {
       }
       if (e && (e.message === "join-cancelled" || e.message === "session-changed")) return false;
       if (epoch !== sessionEpoch) return false;
-      toast(e && e.message === "join-timeout" ? "Joining timed out. Check internet and try again."
-        : (e && e.message) || "Could not join room.");
+      var jmsg = (e && e.message) || "Could not join room.";
+      if (e && e.message === "join-timeout") jmsg = "Joining timed out. Check internet and try again.";
+      else if (e && (e.code === "unavailable" || e.code === "deadline-exceeded" ||
+          /offline|network|Failed to get document/i.test(jmsg)))
+        jmsg = "Could not reach the room. Check internet and try again.";
+      toast(jmsg);
       return false;
     })
     .finally(function () {
@@ -812,7 +822,11 @@ function startGame() {
       if (r.game && game.version <= r.game.version) game.version = r.game.version + 1000;
       tx.update(ref, { status: "playing", game: game, updatedAt: serverNow() });
     });
-  }), 15000, "start-timeout").catch(function (e) {
+  }), 15000, "start-timeout").then(function () {
+    // Starting invalidates every pending invite to this room at once instead
+    // of letting invitees tap a dead invite until the 30s TTL elapses.
+    if (roomCode === code && typeof expireMyPendingInvites === "function") expireMyPendingInvites(code);
+  }).catch(function (e) {
     if (e && e.message === "already-started") { pollRoom(); return; }
     toast(e && e.message === "start-timeout" ? "Start timed out. Check internet."
       : (e && e.message) || "Could not start. Check internet.");
@@ -843,7 +857,9 @@ function playAgain() {
       if (r.game && game.version <= r.game.version) game.version = r.game.version + 1000;
       tx.update(ref, { status: "playing", game: game, updatedAt: serverNow() });
     });
-  }), 15000, "restart-timeout").catch(function (e) {
+  }), 15000, "restart-timeout").then(function () {
+    if (roomCode === code && typeof expireMyPendingInvites === "function") expireMyPendingInvites(code);
+  }).catch(function (e) {
     if (e && e.message === "already-started") { pollRoom(); return; }
     toast(e && e.message === "restart-timeout" ? "Restart timed out. Check internet."
       : (e && e.message) || "Could not restart. Check internet.");
