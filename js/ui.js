@@ -136,7 +136,9 @@ function submitBluff(action, pid, cards, claim) {
   var code = roomCode, ref = db.collection("rooms").doc(code);
   var expected = game.version - 1, applied = false;
   moveSyncPending++;
-  db.runTransaction(function (tx) {
+  // Timeout, same as Thulla moves: moveSyncPending must always clear or
+  // pollRoom blocks every later server state and the game diverges.
+  withTimeout(db.runTransaction(function (tx) {
     return tx.get(ref).then(function (doc) {
       if (!doc.exists) return;
       var r = doc.data();
@@ -144,7 +146,7 @@ function submitBluff(action, pid, cards, claim) {
       applied = true;
       tx.update(ref, { game: game, status: status, updatedAt: Date.now() });
     });
-  }).then(function () {
+  }), 15000, "move-timeout").then(function () {
     if (!applied) {
       // Bug 36: failed move must not arm the guard against a correct retry.
       if (window._bluffGuardKey === bluffGuardKey) { window._bluffGuardKey = ""; window._bluffGuardAt = 0; }

@@ -460,7 +460,15 @@ function scheduleBots() {
       setTimeout(function () {
         if (botMode && room && room.game && room.game.status === "playing") {
           var tp2 = room.game.players[room.game.turn];
-          if (tp2 && tp2.id === tp.id) scheduleBots();
+          if (tp2 && tp2.id === tp.id) {
+            /* Cap retries per exact turn: a deterministically failing
+               bot move used to loop watchdog->schedule->fail every 2.5s
+               forever (CPU + toast spam). A new version/turn resets. */
+            var wkey = room.game.version + ":" + room.game.turn + ":" + tp.id;
+            if (window._botWatchKey !== wkey) { window._botWatchKey = wkey; window._botWatchCount = 0; }
+            if (++window._botWatchCount > 6) return;
+            scheduleBots();
+          }
         }
       }, 2500);
     };
@@ -541,7 +549,10 @@ function submitMove(pid, card) {
   var expectedVersion = game.version - 1;
   var moveApplied = false;
   moveSyncPending++;
-  db.runTransaction(function (tx) {
+  /* Timeout: a transaction that never settles left moveSyncPending > 0
+     forever, and pollRoom's guard then blocked every server state —
+     the local game stayed diverged until reload. */
+  withTimeout(db.runTransaction(function (tx) {
     return tx.get(ref).then(function (doc) {
       if (!doc.exists) return;
       var r = doc.data();
@@ -549,7 +560,7 @@ function submitMove(pid, card) {
       moveApplied = true;
       tx.update(ref, { game: game, status: status, updatedAt: Date.now() });
     });
-  }).then(function () {
+  }), 15000, "move-timeout").then(function () {
     if (!moveApplied) {
       // Bug 36: a failed move must not leave the double-tap guard armed
       // against the correct retry for a full second.
@@ -620,8 +631,13 @@ setInterval(function () {
     if (!present.length || present[0] !== me.id) return; // one deterministic bot player
     turnWatch = { key: "", since: 0 };
     if (banner) banner.classList.add("hidden");
-    toast("🚪 " + turnPlayer.name + " was away — removed, game continues");
-    removePlayerFromRoom(roomCode, turnPlayer.id, g.version);
+    // Toast only on a real removal: the transaction can no-op (recent
+    // chat / version moved), and announcing a removal that never
+    // happened repeated every away cycle.
+    var _awayName = turnPlayer.name;
+    removePlayerFromRoom(roomCode, turnPlayer.id, g.version).then(function (removed) {
+      if (removed) toast("🚪 " + _awayName + " was away — removed, game continues");
+    });
   }
 }, 1000);
 function renderResult(game) {

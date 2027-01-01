@@ -16,6 +16,7 @@
 var DM_CAP = 500;
 var dmThreads = {};        // threadId -> thread data
 var dmUnsub = null, dmListenerFor = "";
+var _dmRestartCount = 0, _dmUnsubHooked = null;
 var profileOpenId = "";    // player whose profile modal is open
 var chatOpenId = "";       // player whose full-screen chat window is open
 var dmLastSentAt = 0;
@@ -120,6 +121,7 @@ function startDmListener() {
   dmUnsub = db.collection("rooms").where("participants", "array-contains", myId)
     .onSnapshot(function (snap) {
       if (me.id !== myId || sessionEpoch !== epoch) return; // stale session
+      _dmRestartCount = 0; // healthy listener: next death restarts fast
       var next = {}, fresh = [];
       snap.forEach(function (d) {
         var t = d.data();
@@ -158,13 +160,23 @@ function startDmListener() {
         }
       });
     }, function () {
-      // Listener death must not be permanent: clear + restart with backoff.
+      // Listener death must not be permanent: clear + restart. Backoff,
+      // not a flat 5s: a permanent error (permission) used to restart
+      // this listener forever at 12/min.
       if (dmListenerFor === myId) { dmUnsub = null; dmListenerFor = ""; }
-      setTimeout(function () { if (me.id === myId && sessionEpoch === epoch) startDmListener(); }, 5000);
+      var delay = Math.min(60000, 5000 * Math.pow(2, Math.min(4, _dmRestartCount)));
+      _dmRestartCount++;
+      setTimeout(function () { if (me.id === myId && sessionEpoch === epoch) startDmListener(); }, delay);
     });
-  lobbyUnsubs.push(function () {
-    if (dmListenerFor === myId && dmUnsub) { try { dmUnsub(); } catch (e) {} dmUnsub = null; dmListenerFor = ""; }
-  });
+  /* Hook the lobby teardown once per lobbyUnsubs generation: every DM
+     restart used to push another closure, growing the array without
+     bound. listenLobbyData replaces the array, so re-hook then. */
+  if (_dmUnsubHooked !== lobbyUnsubs) {
+    _dmUnsubHooked = lobbyUnsubs;
+    lobbyUnsubs.push(function () {
+      if (dmUnsub) { try { dmUnsub(); } catch (e) {} dmUnsub = null; dmListenerFor = ""; }
+    });
+  }
 }
 function profileData(pid) {
   if (pid === me.id) {
@@ -359,7 +371,10 @@ function sendDm() {
   dmThreads[id] = local; renderDmThread(true);
   window._dmSendQueue = (window._dmSendQueue || Promise.resolve()).then(function () {
     if (epoch !== sessionEpoch || me.id !== myId) throw new Error("session-changed");
-    return db.runTransaction(function (tx) {
+    /* Timeout the QUEUE step (the transaction itself may still land and
+       then shows via snapshot): a transaction that never settles on a
+       dead socket used to block every later DM behind it forever. */
+    return withTimeout(db.runTransaction(function (tx) {
     return tx.get(ref).then(function (doc) {
       var cur = doc.exists ? doc.data() : {};
       var names = cur.participantNames || {};
@@ -380,7 +395,7 @@ function sendDm() {
         updatedAt: msg.at + 10 * 365 * 24 * 60 * 60 * 1000
       }, { merge: true });
     });
-    });
+    }), 15000, "dm-send-timeout");
   }).then(function () {
     // Transaction saved = delivered (✓✓) by definition. Clear the ✓
     // locally at once instead of waiting for a snapshot whose merge/key

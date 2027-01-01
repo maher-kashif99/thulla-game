@@ -2,7 +2,7 @@
 "use strict";
 var voiceOn = false, micOn = true, speakerOn = true, localStream = null, voicePeers = {}, voiceSignalUnsub = null;
 var speakingNow = {}, analysers = {}, handledSignals = {}, voiceByeAt = {};
-var voiceByeSeq = {}, voiceSeenSeq = {}, earlyIce = {}, voiceRebuildAt = {};
+var voiceByeSeq = {}, voiceSeenSeq = {}, earlyIce = {}, voiceRebuildAt = {}, voiceRebuildCount = {};
 var _sigSeq = 0, _sigSession = "s" + Math.random().toString(36).slice(2, 10);
 var _voiceConnectedToasted = false;
 function isIOSVoice() {
@@ -36,8 +36,15 @@ window.stopPrimedMic = stopPrimedMic;
    presence-independent so a lagging heartbeat cannot leave a peer stuck. */
 function rebuildVoicePeer(pid) {
   if (!voiceOn || !pid || pid === me.id || botMode || spectating) return false;
-  if (Date.now() - (voiceRebuildAt[pid] || 0) < 4000) return false;
+  /* Backoff, not a flat 4s: a peer that can never connect (bad network,
+     old client answering every offer with a broken one) used to rebuild
+     forever at the throttle rate, each rebuild writing a fresh
+     offer/answer/ICE signal set to Firestore. Spacing doubles per
+     consecutive failure up to 60s; a successful connect resets it. */
+  var delay = Math.min(60000, 4000 * Math.pow(2, Math.min(4, voiceRebuildCount[pid] || 0)));
+  if (Date.now() - (voiceRebuildAt[pid] || 0) < delay) return false;
   voiceRebuildAt[pid] = Date.now();
+  voiceRebuildCount[pid] = (voiceRebuildCount[pid] || 0) + 1;
   closeVoicePeer(pid);
   if (me.id < pid) connectToPeer(pid); else sendSignal(pid, "reoffer", "");
   return true;
@@ -193,8 +200,9 @@ setInterval(function () {
       if (recvonly && entry.pc.connectionState === "connected") {
         // recvonly/inactive direction only changes with renegotiation, which
         // replaceTrack+direction alone never triggers: rebuild the peer.
-        closeVoicePeer(pid);
-        if (me.id < pid) connectToPeer(pid); else sendSignal(pid, "reoffer", "");
+        // Through rebuildVoicePeer: this used to bypass the throttle and
+        // rebuild every 8s tick forever if the peer kept returning recvonly.
+        rebuildVoicePeer(pid);
         return;
       }
       if (sender && sender.replaceTrack) {
@@ -205,13 +213,11 @@ setInterval(function () {
           }); } catch (e) {}
         }).catch(function () {
           if (voicePeers[pid] !== entry) return;
-          closeVoicePeer(pid);
-          if (me.id < pid) connectToPeer(pid); else sendSignal(pid, "reoffer", "");
+          rebuildVoicePeer(pid); // throttled/backoff, never a per-tick loop
         });
       } else if (entry.pc.connectionState === "connected") {
         // Connected but sending nothing: rebuild this peer with the mic.
-        closeVoicePeer(pid);
-        if (me.id < pid) connectToPeer(pid); else sendSignal(pid, "reoffer", "");
+        rebuildVoicePeer(pid); // throttled/backoff, never a per-tick loop
       }
     });
   }
@@ -244,8 +250,10 @@ setInterval(function () {
     if (Date.now() - entry.createdAt < 8000) return;
     if (Date.now() - (entry.lastRetryAt || 0) < 16000) return;
     entry.lastRetryAt = Date.now();
-    if (me.id < pid) { closeVoicePeer(pid); connectToPeer(pid); }
-    else sendSignal(pid, "reoffer", "");
+    /* Through rebuildVoicePeer: the initiator path recreated the entry,
+       losing lastRetryAt, so an unreachable peer got a fresh offer every
+       ~16s forever. The rebuild backoff now spaces retries to 60s. */
+    rebuildVoicePeer(pid);
   });
   connectVoicePeers();
 }, 8000);
@@ -300,6 +308,9 @@ function closeVoicePeer(pid) {
     entry.playTimers = [];
     try { entry.pc.close(); } catch (e) {}
     delete voicePeers[pid];
+  }
+  if (analysers[pid] && analysers[pid]._src) {
+    try { analysers[pid]._src.disconnect(); } catch (e) {} // else the node graph leaks per peer/session
   }
   delete analysers[pid]; delete speakingNow[pid];
   var a = document.getElementById("voice-audio-" + pid);
@@ -361,6 +372,7 @@ function makePeer(pid) {
   };
   function markPeerConnected() {
     entry.everConnected = true; entry.disconnectedAt = 0;
+    voiceRebuildCount[pid] = 0; voiceRebuildAt[pid] = 0; // healthy again: next failure rebuilds fast
     entry.voiceMismatchSince = 0; entry.missingSince = 0;
     if (voiceOn && !_voiceConnectedToasted) {
       _voiceConnectedToasted = true; toast("🎙️ Voice connected");
@@ -492,6 +504,7 @@ function handleSignalInner(sig) {
     if (sigSeq) voiceByeSeq[pid] = { sid: sigSid, seq: sigSeq };
     if (sigSeq) voiceSeenSeq[pid] = { sid: sigSid, seq: Math.max(sigSeq, seen && seen.sid === sigSid ? seen.seq : 0) };
     delete earlyIce[pid];
+    voiceRebuildCount[pid] = 0; voiceRebuildAt[pid] = 0;
     closeVoicePeer(pid); renderVoice(); return true;
   }
   // Trailing signal from the old session: strictly-before only. The old
@@ -537,9 +550,10 @@ function handleSignalInner(sig) {
       }).catch(function () {
         // e.g. Safari rollback unsupported -> setRemoteDescription(offer)
         // failed and the signal doc is already deleted: rebuild + reoffer.
+        // Throttled: an unthrottled rebuild here ping-ponged offer->fail->
+        // reoffer->offer at signal speed with a broken peer.
         if (voicePeers[pid] !== entry || !voiceOn) return;
-        closeVoicePeer(pid);
-        if (me.id < pid) connectToPeer(pid); else sendSignal(pid, "reoffer", "");
+        rebuildVoicePeer(pid);
       });
   } else if (sig.type === "answer") {
     entry.pc.setRemoteDescription(new RTCSessionDescription(JSON.parse(sig.data)))
@@ -549,8 +563,7 @@ function handleSignalInner(sig) {
         entry.pendingIce = [];
       }).catch(function () {
         if (voicePeers[pid] !== entry || !voiceOn) return;
-        closeVoicePeer(pid);
-        if (me.id < pid) connectToPeer(pid); else sendSignal(pid, "reoffer", "");
+        rebuildVoicePeer(pid); // throttled: see offer-failure note above
       });
   } else if (sig.type === "ice") {
     var cand = new RTCIceCandidate(JSON.parse(sig.data));
@@ -638,9 +651,7 @@ function recoverMic() {
       return job.catch(function () {
         // Track swap failed: rebuild this peer instead of staying silent.
         if (voicePeers[pid] !== entry) return;
-        closeVoicePeer(pid);
-        if (me.id < pid) connectToPeer(pid); // initiator recreates + offers
-        else sendSignal(pid, "reoffer", ""); // ask initiator to recreate
+        rebuildVoicePeer(pid); // initiator recreates+offers / else reoffer, throttled
       });
     });
     Promise.all(swaps).then(function () {
@@ -811,11 +822,18 @@ function stopVoice(hardStop) {
   voiceAttempt++; // cancel any pending getUserMedia result
   voiceStarting = false;
   voiceOn = false; _voiceConnectedToasted = false; earlyIce = {};
+  voiceRebuildAt = {}; voiceRebuildCount = {};
   if (voiceSignalUnsub) { voiceSignalUnsub(); voiceSignalUnsub = null; }
   if (window._voiceSignalPoll) { clearInterval(window._voiceSignalPoll); window._voiceSignalPoll = null; }
   handledSignals = {};
   Object.keys(voicePeers).forEach(function (pid) { closeVoicePeer(pid); });
-  voicePeers = {}; analysers = {}; speakingNow = {};
+  voicePeers = {};
+  Object.keys(analysers).forEach(function (pid) { // own-mic analyser included
+    if (analysers[pid] && analysers[pid]._src) {
+      try { analysers[pid]._src.disconnect(); } catch (e) {}
+    }
+  });
+  analysers = {}; speakingNow = {};
   resumeSfxAfterVoice();
   heartbeat();
   if (localStream) {

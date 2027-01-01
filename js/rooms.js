@@ -582,13 +582,15 @@ function sendChat(where) {
   // room doc without limit, and chat must count as room activity.
   var ref = db.collection("rooms").doc(_chatRoomCode);
   window._roomChatQueue = (window._roomChatQueue || Promise.resolve()).then(function () {
-    return db.runTransaction(function (tx) {
+    // Timeout the queue step, same as DMs: one hung transaction must not
+    // block every later room message behind it forever.
+    return withTimeout(db.runTransaction(function (tx) {
     return tx.get(ref).then(function (doc) {
       if (!doc.exists) throw new Error("room-missing");
       var chat = ((doc.data() || {}).chat || []).concat([msg]).slice(-30);
       tx.update(ref, { chat: chat, updatedAt: serverNow() });
     });
-    });
+    }), 15000, "chat-send-timeout");
   }).catch(function (err) {
     if (room && roomCode === _chatRoomCode) {
       room.chat = (room.chat || []).filter(function (m) {
@@ -690,6 +692,21 @@ function renderRoom() {
     if ((room.players || []).some(function (p) { return p.id === me.id; }))
       window._hostSeatFor = isHost() ? roomCode : null;
     if (!spectating && !botMode && roomCode && roomCode !== leftRoomCode && !(room.players || []).some(function (p) { return p.id === me.id; }) && !window._rejoining) {
+      /* Cooldown: prune<->auto-rejoin could cycle at snapshot speed
+         (pruned for a presence glitch, rejoin, pruned again...), each
+         cycle a transaction + host transfer. First attempt is immediate;
+         repeats are spaced 10s, with a timer so a blocked attempt still
+         retries even if no further snapshot arrives. */
+      if (Date.now() - (window._rejoinAt || 0) < 10000) {
+        if (!window._rejoinTimer) {
+          var _rcWait = roomCode;
+          window._rejoinTimer = setTimeout(function () {
+            window._rejoinTimer = null;
+            if (roomCode === _rcWait && room && room.status === "lobby") renderRoom();
+          }, 10500);
+        }
+      } else {
+      window._rejoinAt = Date.now();
       window._rejoining = true;
       var rc = roomCode;
       db.runTransaction(function (tx) {
@@ -715,6 +732,7 @@ function renderRoom() {
           tx.update(ref, upd);
         });
       }).then(function () { pollRoom(); }).catch(function () {}).finally(function () { window._rejoining = false; });
+      }
     }
     pruneStaleLobbyPlayers();
   } else if (room.status === "playing" && room.game) {

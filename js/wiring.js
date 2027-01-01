@@ -659,19 +659,28 @@ function renderShop() {
 }
 function applyShopStyle() {
   try { var _eq = shopState().equipped || ""; if (_eq === "frame-royal" && me.username !== "kashif99") _eq = "";
-    if (me.id && me.username && window._lastEquippedSync !== _eq) { window._lastEquippedSync = _eq; db.collection("players").doc(me.id).set({ equipped: _eq }, { merge: true }).catch(function(){ window._lastEquippedSync = undefined; }); } } catch (e) {}
+    /* Backoff on failure: applyShopStyle runs every 3s, and resetting
+       _lastEquippedSync on error retried the Firestore write every tick
+       forever when it kept failing. */
+    if (me.id && me.username && window._lastEquippedSync !== _eq &&
+        Date.now() - (window._equippedSyncFailAt || 0) > 60000) {
+      window._lastEquippedSync = _eq;
+      db.collection("players").doc(me.id).set({ equipped: _eq }, { merge: true })
+        .catch(function(){ window._lastEquippedSync = undefined; window._equippedSyncFailAt = Date.now(); });
+    } } catch (e) {}
   if (me.username === "kashif99") { var _s = shopState(); if (!_s["frame-royal"]) { _s["frame-royal"] = true; _s.equipped = "frame-royal"; saveShop(_s); } }
   var shop = shopState(), eq = shop.equipped || "";
   if (eq === "frame-royal" && me.username !== "kashif99") eq = "";
   if (eq && !shop[eq]) eq = ""; // equipped item must actually be owned
   var style = document.getElementById("shop-style");
   if (!style) { style = document.createElement("style"); style.id = "shop-style"; document.head.appendChild(style); }
-  style.textContent = eq === "frame-royal" ? "#my-profile .avatar,#screen-settings .avatar{box-shadow:0 0 0 4px #ffd700,0 0 0 7px #b8860b,0 0 24px #ffd700!important;border-radius:50%!important}" :
+  var _css = eq === "frame-royal" ? "#my-profile .avatar,#screen-settings .avatar{box-shadow:0 0 0 4px #ffd700,0 0 0 7px #b8860b,0 0 24px #ffd700!important;border-radius:50%!important}" :
     eq === "frame-gold" ? "#my-profile .avatar,#screen-settings .avatar{box-shadow:0 0 0 3px #ffd700,0 0 18px #ffd700!important}" :
     eq === "frame-neon" ? "#my-profile .avatar,#screen-settings .avatar{box-shadow:0 0 0 3px #c084fc,0 0 18px #a855f7!important}" :
     eq === "frame-spider" ? "#my-profile .avatar,#screen-settings .avatar{box-shadow:0 0 0 4px #dc2626,0 0 0 7px #1d4ed8,0 0 20px #dc2626!important}" :
     eq === "frame-diamond" ? "#my-profile .avatar,#screen-settings .avatar{box-shadow:0 0 0 4px #67e8f9,0 0 24px #22d3ee!important}" :
     eq.indexOf("avatar-") === 0 ? "#my-profile .avatar,#screen-settings .avatar{box-shadow:0 0 0 3px #f59e0b,0 0 16px #f59e0b!important}" : "";
+  if (style.textContent !== _css) style.textContent = _css; // 3s tick must not restyle/reflow when unchanged
   window._specialSound = !!shop["sound-special"] && eq === "sound-special";
 }
 setInterval(function () {

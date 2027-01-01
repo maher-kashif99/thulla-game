@@ -412,7 +412,10 @@ function reserveIgnoreUntil(toId) {
   if (target && target.reserveIgnoreUntil) until = Math.max(until, target.reserveIgnoreUntil[me.id] || 0);
   var mine = (window.playersDir || {})[me.id];
   if (mine && mine.reserveIgnoredBy) until = Math.max(until, mine.reserveIgnoredBy[toId] || 0);
-  if (until > now) saveReserveIgnore(toId, until);
+  // Persist only on change: this runs inside render key computation for
+  // every player on every presence tick, and rewriting localStorage each
+  // time was pure churn for the whole 10-minute ignore window.
+  if (until > now && (loadReserveIgnores()[toId] || 0) < until) saveReserveIgnore(toId, until);
   return until > now ? until : 0;
 }
 /* One presence session per page load. The same account can be open in
@@ -511,6 +514,21 @@ function pruneOldDoc(collection, id) {
   try { db.collection(collection).doc(id).delete().catch(function () {}); } catch (e) {}
   return true;
 }
+/* A Firestore listener that errors is terminated by the SDK. Players/
+   rooms have the poll fallback, but invites/join-requests had none: one
+   listener death silently stopped invite popups until relogin. Restart
+   the whole lobby set with backoff (reset on a healthy players snapshot)
+   so a permanent permission error cannot hammer either. */
+var _lobbyRestartTimer = null, _lobbyRestartCount = 0;
+function scheduleLobbyRestart() {
+  if (_lobbyRestartTimer || !isLoggedIn()) return;
+  var delay = Math.min(60000, 5000 * Math.pow(2, Math.min(4, _lobbyRestartCount)));
+  _lobbyRestartCount++;
+  _lobbyRestartTimer = setTimeout(function () {
+    _lobbyRestartTimer = null;
+    if (isLoggedIn()) listenLobbyData();
+  }, delay);
+}
 function listenLobbyData() {
   if (!isLoggedIn()) return; // no player/room data for logged-out users
   lobbyUnsubs.forEach(function (u) { try { u(); } catch (e) {} });
@@ -518,12 +536,13 @@ function listenLobbyData() {
   lobbyUnsubs.push(db.collection("players").onSnapshot(function (snap) {
       // Cached presence is stale by definition: never render it as live.
       if (snap.metadata && snap.metadata.fromCache) return;
-      if (isServerSnap(snap)) window._playersLiveAt = Date.now(); applyPlayers(snap); },
-    function () { pollLobbyData(); }));
+      if (isServerSnap(snap)) { window._playersLiveAt = Date.now(); _lobbyRestartCount = 0; }
+      applyPlayers(snap); },
+    function () { pollLobbyData(); scheduleLobbyRestart(); }));
   lobbyUnsubs.push(roomsQuery().onSnapshot(function (snap) {
     if (isServerSnap(snap)) window._roomsLiveAt = Date.now();
     processRoomsSnapshot(snap);
-  }, function () { pollLobbyData(); }));
+  }, function () { pollLobbyData(); scheduleLobbyRestart(); }));
   lobbyUnsubs.push(db.collection("joinRequests").where("toHostId", "==", me.id).where("status", "==", "pending").onSnapshot(function (snap) {
     joinRequests = [];
     var pruned = 0;
@@ -540,7 +559,7 @@ function listenLobbyData() {
       }
     });
     renderJoinRequests();
-  }, function () { pollLobbyData(); }));
+  }, function () { pollLobbyData(); scheduleLobbyRestart(); }));
   lobbyUnsubs.push(db.collection("joinRequests").where("fromId", "==", me.id).onSnapshot(function (snap) {
     var pruned = 0;
     snap.forEach(function (d) {
@@ -632,7 +651,7 @@ function listenLobbyData() {
         toast("Join request expired — you can request again in 10 seconds");
       }
     });
-  }, function () {}));
+  }, function () { scheduleLobbyRestart(); }));
   lobbyUnsubs.push(db.collection("invites").where("toId", "==", me.id).where("status", "==", "pending").onSnapshot(function (snap) {
     // Keep every pending invite: with two invites at once the second used
     // to overwrite the popup and the first was never shown again.
@@ -673,7 +692,7 @@ function listenLobbyData() {
       $("invite-pop").classList.add("hidden");
     }
     showNextInvite();
-  }));
+  }, function () { scheduleLobbyRestart(); }));
   lobbyUnsubs.push(db.collection("invites").where("fromId", "==", me.id).onSnapshot(function (snap) {
     var changed = false, pruned = 0;
     snap.forEach(function (d) {
@@ -710,7 +729,7 @@ function listenLobbyData() {
       }
     });
     if (changed) { lastOnlineKey = ""; renderOnline(); renderInviteList(); }
-  }, function () {}));
+  }, function () { scheduleLobbyRestart(); }));
   startDmListener();
 }
 function showNextInvite() {
@@ -1524,13 +1543,16 @@ function serverTimestampOrNow() {
 function sendInvite(toId) {
   if (window._creatingRoom || !roomCode || botMode || spectating) { toast("Room is being created…"); return; }
   if (invitedIds[toId]) return;
-  invitedIds[toId] = true; renderInviteList();
+  var inviteToken = Date.now() + Math.random();
+  invitedIds[toId] = inviteToken; renderInviteList();
   var sentRoom = roomCode;
   // Unlock timer starts at the tap, not when the write lands: a hung
   // write used to leave the button on "Invited ✓" forever. Expiry runs
   // from the server creation time, so a slow upload is not born dead.
+  // Token-checked: accepted/declined feedback can unlock early and a
+  // re-invite then re-locks — the FIRST timer must not unlock the second.
   setTimeout(function () {
-    if (invitedIds[toId]) { delete invitedIds[toId]; renderInviteList(); }
+    if (invitedIds[toId] === inviteToken) { delete invitedIds[toId]; renderInviteList(); }
   }, INVITE_TTL_MS + 5000);
   withTimeout(db.collection("invites").add({
     toId: toId, fromId: me.id, fromName: me.name, type: "invite",
@@ -1556,9 +1578,11 @@ function sendReservation(toId) {
     lastOnlineKey = ""; renderOnline(); return;
   }
   if (reservedIds[toId]) return;
-  reservedIds[toId] = true; lastOnlineKey = ""; renderOnline(); renderInviteList();
+  var reserveToken = Date.now() + Math.random();
+  reservedIds[toId] = reserveToken; lastOnlineKey = ""; renderOnline(); renderInviteList();
   setTimeout(function () {
-    if (reservedIds[toId]) { delete reservedIds[toId]; lastOnlineKey = ""; renderOnline(); renderInviteList(); }
+    // Token-checked, same early-unlock/re-reserve race as sendInvite.
+    if (reservedIds[toId] === reserveToken) { delete reservedIds[toId]; lastOnlineKey = ""; renderOnline(); renderInviteList(); }
   }, INVITE_TTL_MS + 5000);
   withTimeout(db.collection("invites").add({
     toId: toId, fromId: me.id, fromName: me.name, type: "reservation",
