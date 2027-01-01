@@ -216,3 +216,44 @@
 /* Room-creation skeleton (v12.12): instant lobby, background claim */
 .skeleton-line{height:16px;border-radius:999px;background:linear-gradient(90deg,rgba(255,255,255,.10),rgba(255,213,77,.38),rgba(255,255,255,.10));background-size:200% 100%;animation:skeletonShimmer 1.1s linear infinite}
 @keyframes skeletonShimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
+
+/* ---- v12.16 bug fixes (47-50) ---- */
+/* 47: fixed menu button covered the sticky voice bar's mic button.
+   Reserve space for it inside the bar so Mic starts clear of the menu. */
+.voice-bar { padding-left: calc(58px + env(safe-area-inset-left, 0px)); }
+/* 48: update banner covered the menu + top buttons. Offset it clear of
+   the menu button, compact it, and push page content below it while open. */
+#update-banner { left: calc(70px + env(safe-area-inset-left, 0px)); right: 12px;
+  padding: 10px 12px; flex-wrap: wrap; }
+#update-banner button { padding: 8px 12px; }
+body.update-open .wrap { padding-top: calc(132px + env(safe-area-inset-top, 0px)); }
+/* 49: .legal (later rule, same specificity) was overriding the selected
+   lift, so Bluff selected cards barely rose. Higher specificity wins. */
+.hand { padding-top: 26px; }
+.hand .pcard.legal.selected, .hand .pcard.selected {
+  transform: translateY(-20px) scale(1.08); }
+/* 50: small screens — smaller cards/rows so the hand fits in fewer rows,
+   chat sized to the visual viewport so the keyboard cannot cover it. */
+#chat-overlay { height: var(--vvh, 100dvh); }
+body { min-height: 100dvh; }
+.chat-inputbar { position: sticky; bottom: 0; }
+@media (max-width: 480px) {
+  .wrap { padding-left: 8px; padding-right: 8px; }
+  body.update-open .wrap { padding-top: calc(168px + env(safe-area-inset-top, 0px)); }
+  h1 { font-size: 27px; }
+  .hand { gap: 5px; padding: 24px 2px 8px; }
+  .hand .pcard, .trick .pcard { width: 48px; height: 68px; }
+  body.card-size-l .hand .pcard { width: 58px; height: 82px; }
+  .pcard .center { font-size: 26px; }
+  .trick { gap: 6px; }
+  .trick .slot { flex-basis: 56px; width: 56px; }
+  .table { min-height: 0; padding: 10px 8px; }
+  .opp { min-width: 70px; padding: 6px 8px; }
+  .chat-box { max-height: 110px; }
+  .voice-bar { gap: 6px; }
+  .voice-bar button { padding: 11px 6px; font-size: 14px; }
+  #bluff-controls .row button { padding: 12px 4px; font-size: 14px; }
+  .menu-btn { width: 42px; height: 42px; }
+  .voice-bar { padding-left: calc(54px + env(safe-area-inset-left, 0px)); }
+  #update-banner { left: calc(64px + env(safe-area-inset-left, 0px)); font-size: 14px; }
+}
