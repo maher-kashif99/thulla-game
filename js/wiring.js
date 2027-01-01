@@ -326,7 +326,7 @@ $("menu-logout").onclick = function () {
   ["thulla-id","thulla-name","thulla-username","thulla-photo","thulla-last-room"]
     .forEach(function (k) { profileRemove(k); });
   me = { id: "p" + Math.random().toString(36).slice(2, 10), name: "", username: "", photo: "" };
-  pendingPhoto = ""; selectedCard = null; invitedIds = {}; requestedRooms = {}; reservedIds = {}; joinRequests = [];
+  pendingPhoto = ""; selectedCard = null; invitedIds = {}; requestedRooms = {}; requestCooldownUntil = {}; reservedIds = {}; joinRequests = [];
   allPlayers = []; onlinePlayers = []; openRooms = []; liveGames = [];
   window.playersDir = {}; playersLoaded = false; lastOnlineKey = "";
   currentInvite = null; window._pendingInvites = {}; $("invite-pop").classList.add("hidden");
@@ -381,7 +381,7 @@ $("invite-accept").onclick = function () {
   } else {
     // joinRoom validates the target first and only then leaves the
     // current room: a full/started/deleted target must not strand us.
-    joinRoom(inv.roomCode, { skipConfirm: true }).then(done);
+    joinRoom(inv.roomCode, { skipConfirm: true, viaInvite: true }).then(done);
   }
 };
 $("invite-decline").onclick = function () {

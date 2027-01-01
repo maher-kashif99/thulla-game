@@ -99,6 +99,7 @@ function joinRoom(code, opts) {
   if (joinBtn) { joinBtn.disabled = true; joinBtn.textContent = "Joining…"; }
   var epoch = sessionEpoch, myId = me.id, myName = me.name,
       myUsername = me.username, myPhoto = me.photo || "";
+  var requestHostId = null; // set when the gate below turns Join into a request
   var ref;
   try { ref = db.collection("rooms").doc(code); }
   catch (e) { busy.join = false; if (joinBtn) { joinBtn.disabled = false; joinBtn.textContent = joinBtnText; } toast("Could not join room."); return Promise.resolve(false); }
@@ -111,6 +112,15 @@ function joinRoom(code, opts) {
       if (pp.length >= 8) throw new Error("Room is full (8 players).");
     }
     if (epoch !== sessionEpoch || me.id !== myId) throw new Error("session-changed");
+    /* Direct-join gate (Kashif): a private room, or a room whose host
+       is offline (closed the app/Chrome), can NOT be joined directly —
+       Join turns into a join request the host must accept. Members
+       rejoining, host-invited guests and accepted requests pass. */
+    var alreadyMember = pp.some(function (x) { return x.id === myId; });
+    var permitted = alreadyMember || pr.hostId === myId ||
+      !!(opts && (opts.viaInvite || opts.viaRequest));
+    requestHostId = pr.hostId;
+    function proceedJoin() {
     if (!opts || !opts.skipConfirm) {
       if (botMode && !confirm("Leave the bot game and join this room?")) throw new Error("join-cancelled");
       if (!botMode && !spectating && roomCode && roomCode !== code &&
@@ -123,6 +133,7 @@ function joinRoom(code, opts) {
       var r = doc.data();
       var players = r.players || [];
       if (players.some(function (p) { return p.id === myId; })) return; // rejoin own room
+      if (!permitted && r.private) throw new Error("request-required"); // became private meanwhile
       // Finished room: new friend joins for the next game; host Play Again
       // deals them in (playAgain reads r.players). Only a live game blocks.
       if (r.status !== "lobby" && r.status !== "finished") throw new Error("Game already started in this room.");
@@ -137,7 +148,29 @@ function joinRoom(code, opts) {
       }
       roomCode = code; enterRoom(); heartbeat(); return true;
     });
+    }
+    if (!permitted && (pr.private || hostIsOffline(pr.hostId))) {
+      sendJoinRequest(code, pr.hostId, pr.private
+        ? (hostIsOffline(pr.hostId) ? "This is a private room and the host is offline." : "This is a private room.")
+        : "The host is offline.");
+      return false;
+    }
+    if (!permitted && pr.hostId) {
+      // Local presence may lag the host closing the app: verify on the
+      // server before letting a direct Join through.
+      return db.collection("players").doc(pr.hostId).get({ source: "server" }).then(function (hdoc) {
+        if (epoch !== sessionEpoch || me.id !== myId) return false;
+        var hostOnline = hdoc.exists && isFreshOnline(cappedOnlineAt(pr.hostId, hdoc.data().onlineAt));
+        if (!hostOnline) { sendJoinRequest(code, pr.hostId, "The host is offline."); return false; }
+        return proceedJoin();
+      }).catch(function () { return proceedJoin(); }); // read failed: local presence said online
+    }
+    return proceedJoin();
   }).catch(function (e) {
+      if (e && e.message === "request-required") {
+        sendJoinRequest(code, requestHostId, "This is a private room.");
+        return false;
+      }
       if (e && (e.message === "join-cancelled" || e.message === "session-changed")) return false;
       if (epoch !== sessionEpoch) return false;
       toast(e.message || "Could not join room."); return false;

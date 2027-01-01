@@ -137,6 +137,67 @@ var leftRoomCode = null; // room the user intentionally left: never auto-rejoin 
 var onlinePlayers = [], allPlayers = [], openRooms = [], currentInvite = null;
 var playersLoaded = false;
 var invitedIds = {}; var requestedRooms = {}; var joinRequests = []; var reservedIds = {};
+/* Join-request timers (Kashif, final): a request stays valid 30s.
+   Ignored/expired -> may request again after 10s. Declined by the
+   host -> 1 full minute before requesting that room again. */
+var JOIN_REQ_TTL_MS = 30000;
+var JOIN_REQ_EXPIRE_COOLDOWN_MS = 10000;
+var JOIN_REQ_DECLINE_COOLDOWN_MS = 60000;
+var requestCooldownUntil = {}; // roomCode -> serverNow() ms when re-request unlocks
+function requestCooldownStorageKey() { return "thulla-req-cooldown-" + (me.id || "guest"); }
+function loadRequestCooldowns() {
+  try { return JSON.parse(localStorage.getItem(requestCooldownStorageKey()) || "{}") || {}; }
+  catch (e) { return {}; }
+}
+function saveRequestCooldown(code, until) {
+  var map = loadRequestCooldowns(), now = serverNow();
+  Object.keys(map).forEach(function (c) { if (!(map[c] > now)) delete map[c]; });
+  if (until > now) map[code] = Math.max(map[code] || 0, until); else delete map[code];
+  try { localStorage.setItem(requestCooldownStorageKey(), JSON.stringify(map)); } catch (e) {}
+}
+function requestCooldownLeftMs(code) {
+  var until = Math.max(requestCooldownUntil[code] || 0, loadRequestCooldowns()[code] || 0);
+  var left = until - serverNow();
+  if (left <= 0) { delete requestCooldownUntil[code]; return 0; }
+  requestCooldownUntil[code] = until;
+  return left;
+}
+function startRequestCooldown(code, ms) {
+  var until = serverNow() + ms;
+  requestCooldownUntil[code] = Math.max(requestCooldownUntil[code] || 0, until);
+  saveRequestCooldown(code, requestCooldownUntil[code]);
+  renderRooms();
+  setTimeout(function () { renderRooms(); }, ms + 250);
+}
+function clearRequestCooldown(code) {
+  delete requestCooldownUntil[code];
+  saveRequestCooldown(code, 0);
+}
+/* Host counts as offline when their presence heartbeat is not fresh
+   (app/Chrome closed sets onlineAt 0). Unknown presence (snapshot not
+   loaded yet) is NOT offline, so a fresh room never flickers. */
+function hostIsOffline(hostId) {
+  if (!hostId || hostId === me.id) return false;
+  var info = (window.playersDir || {})[hostId];
+  if (!info) return playersLoaded; // loaded directory, no such player = gone
+  return !isFreshOnline(info.onlineAt);
+}
+/* Tick the cooldown countdown on Request buttons in place (a full
+   renderRooms every second would recreate Join under the finger). */
+setInterval(function () {
+  if (document.hidden || !Object.keys(requestCooldownUntil).length) return;
+  var changed = false;
+  document.querySelectorAll("[data-request]").forEach(function (b) {
+    var code = b.getAttribute("data-request");
+    if (requestedRooms[code]) return;
+    var left = requestCooldownLeftMs(code);
+    if (left > 0) {
+      b.disabled = true;
+      b.textContent = "Wait " + Math.ceil(left / 1000) + "s";
+    } else if (/^Wait /.test(b.textContent)) changed = true;
+  });
+  if (changed) renderRooms();
+}, 1000);
 var botMode = false, botCount = 3, botTimer = null;
 var liveGames = [], spectating = false;
 var busy = {};
@@ -298,7 +359,7 @@ function listenLobbyData() {
     joinRequests = [];
     snap.forEach(function (d) {
       var r = d.data(); r.id = d.id;
-      if (r.status === "pending" && serverNow() - tsMs(r.createdAt) < 90000) joinRequests.push(r);
+      if (r.status === "pending" && serverNow() - tsMs(r.createdAt) < JOIN_REQ_TTL_MS) joinRequests.push(r);
     });
     renderJoinRequests();
   }, function () { pollLobbyData(); }));
@@ -310,23 +371,31 @@ function listenLobbyData() {
       window._handledJoinReq = window._handledJoinReq || {};
       if (window._handledJoinReq[d.id]) return;
       if (r.status === "accepted" && roomCode !== r.roomCode) {
-        // Auto-join ONLY a request this session actually sent (still
-        // within its 90s window) and never yank the user out of a game
-        // they are already playing.
-        var stillRequested = !!requestedRooms[r.roomCode] &&
-          serverNow() - tsMs(r.createdAt) < 90000;
+        // Auto-join ONLY a request this session actually sent (30s
+        // window + delivery grace) and never yank the user out of a
+        // game they are already playing.
+        var stillRequested = (!!requestedRooms[r.roomCode] || requestCooldownLeftMs(r.roomCode) > 0) &&
+          serverNow() - tsMs(r.createdAt) < JOIN_REQ_TTL_MS + 15000;
         var nowPlaying = !spectating && ((roomCode && room && room.status === "playing") || botMode);
         window._handledJoinReq[d.id] = true;
         if (!stillRequested) return;
-        requestedRooms[r.roomCode] = false; renderRooms();
+        requestedRooms[r.roomCode] = false; clearRequestCooldown(r.roomCode); renderRooms();
         db.collection("joinRequests").doc(d.id).update({ status: "joined" }).catch(function () {});
         if (nowPlaying) { toast("The host accepted your request, but you are already in a game"); return; }
         toast("The host accepted your request. Joining the room…");
-        joinRoom(r.roomCode); // confirms before leaving another lobby first
-      } else if (r.status === "declined" && requestedRooms[r.roomCode]) {
+        joinRoom(r.roomCode, { viaRequest: true }); // confirms before leaving another lobby first
+      } else if (r.status === "declined" &&
+          (requestedRooms[r.roomCode] || serverNow() - tsMs(r.createdAt) < JOIN_REQ_TTL_MS + 15000)) {
+        // Declined: no re-request to this room for 1 minute.
         window._handledJoinReq[d.id] = true;
-        requestedRooms[r.roomCode] = false; renderRooms();
-        toast("The host declined your request");
+        requestedRooms[r.roomCode] = false;
+        startRequestCooldown(r.roomCode, JOIN_REQ_DECLINE_COOLDOWN_MS);
+        toast("The host declined your request — you can request again in 1 minute");
+      } else if (r.status === "expired" && requestedRooms[r.roomCode]) {
+        window._handledJoinReq[d.id] = true;
+        requestedRooms[r.roomCode] = false;
+        startRequestCooldown(r.roomCode, JOIN_REQ_EXPIRE_COOLDOWN_MS);
+        toast("Join request expired — you can request again in 10 seconds");
       }
     });
   }, function () {}));
@@ -596,7 +665,13 @@ function reprocessRooms() {
     return !present && (hostOfflineLong(r, r.updatedAt, now) ||
       (r.updatedAt > 0 && now - r.updatedAt > 5 * 60 * 1000));
   });
-  if (!anyStale) return;
+  // Host just went offline/online: Join button must appear/disappear now,
+  // not only when the lobby crosses the stale threshold.
+  var offlineChanged = openRooms.some(function (r) {
+    var mine = r.hostId === me.id || (r.playerIds || []).indexOf(me.id) !== -1;
+    return (!mine && hostIsOffline(r.hostId)) !== !!r._hostOffline;
+  });
+  if (!anyStale && !offlineChanged) return;
   processRoomsSnapshot({ forEach: function (fn) {
     _lastRoomsDocs.forEach(function (d) { fn({ id: d.id, data: function () { return d.data; } }); });
   } });
@@ -905,11 +980,22 @@ function renderRooms() {
   if (!openRooms.length) { el.innerHTML = '<div class="empty">No open room right now. Create one!</div>'; return; }
   el.innerHTML = openRooms.map(function (r) {
     var sent = requestedRooms[r.code];
+    var cooldownLeft = sent ? 0 : requestCooldownLeftMs(r.code);
+    var mine = r.hostId === me.id || (r.playerIds || []).indexOf(me.id) !== -1;
+    // Host offline (closed the app/Chrome): direct Join is blocked —
+    // Request only, so nobody walks into a room whose host is gone.
+    var hostOffline = !mine && hostIsOffline(r.hostId);
+    r._hostOffline = hostOffline;
+    var requestBtn = mine ? "" :
+      '<button class="small" data-request="' + esc(r.code) + '" data-host="' + esc(r.hostId) + '"' +
+      (sent || cooldownLeft > 0 ? " disabled" : "") + ">" +
+      (sent ? "Requested ✓" : cooldownLeft > 0 ? "Wait " + Math.ceil(cooldownLeft / 1000) + "s" : "Request") + "</button>";
+    var joinBtn = hostOffline ? "" :
+      '<button class="small secondary" data-join="' + esc(r.code) + '">Join</button>';
     return '<div class="player-line">🎴 ' + esc(r.hostName) + "'s " + (r.gameType === "bluff" ? "Bluff" : "Thulla") + " room" +
       '<span class="badge">' + r.count + '/8 players</span>' +
-      (r.status === "finished" ? "" : '<button class="small" data-request="' + esc(r.code) + '" data-host="' + esc(r.hostId) + '"' +
-      (sent ? " disabled" : "") + ">" + (sent ? "Requested ✓" : "Request") + "</button>") +
-      '<button class="small secondary" data-join="' + esc(r.code) + '">Join</button></div>';
+      (hostOffline ? '<span class="badge">⚪ Host offline</span>' : "") +
+      requestBtn + joinBtn + '</div>';
   }).join("");
   el.querySelectorAll("[data-join]").forEach(function (b) {
     b.onclick = function () { joinRoom(b.getAttribute("data-join")); };
@@ -1057,21 +1143,36 @@ function sendReservation(toId) {
   });
 }
 
-function sendJoinRequest(code, hostId) {
-  if (hostId === me.id) { joinRoom(code); return; }
-  requestedRooms[code] = true; renderRooms();
-  var _reqAt = serverNow();
+function sendJoinRequest(code, hostId, reason) {
+  if (hostId === me.id) { joinRoom(code); return true; }
+  if (requestedRooms[code]) { toast((reason ? reason + " " : "") + "Request already sent — waiting for the host"); return false; }
+  var cooldownLeft = requestCooldownLeftMs(code);
+  if (cooldownLeft > 0) {
+    toast((reason ? reason + " " : "") + "Please wait " + Math.ceil(cooldownLeft / 1000) + " seconds before requesting again");
+    renderRooms(); return false;
+  }
+  var _reqAt = serverNow(), _myId = me.id;
+  requestedRooms[code] = _reqAt; renderRooms();
   db.collection("joinRequests").add({
     toHostId: hostId, fromId: me.id, fromName: me.name,
     fromUsername: me.username, fromPhoto: me.photo || "",
     roomCode: code, status: "pending", createdAt: _reqAt
   }).then(function () {
-    toast("Request sent — waiting for the host to accept");
+    if (me.id !== _myId) return;
+    toast((reason ? reason + " " : "") + "Request sent — the host has 30 seconds to accept");
     setTimeout(function () {
-      if (requestedRooms[code]) { requestedRooms[code] = false; renderRooms(); toast("Join request expired"); }
-    }, Math.max(0, _reqAt + 90000 - serverNow()));
+      if (me.id !== _myId || requestedRooms[code] !== _reqAt) return;
+      // Ignored: request expires, re-request unlocks after 10 seconds.
+      requestedRooms[code] = false;
+      startRequestCooldown(code, JOIN_REQ_EXPIRE_COOLDOWN_MS);
+      toast("Join request expired — you can request again in 10 seconds");
+    }, Math.max(0, _reqAt + JOIN_REQ_TTL_MS - serverNow()));
   })
-    .catch(function () { toast("Request failed. Please try again."); requestedRooms[code] = false; renderRooms(); });
+    .catch(function () {
+      if (requestedRooms[code] === _reqAt) requestedRooms[code] = false;
+      toast("Request failed. Please try again."); renderRooms();
+    });
+  return true;
 }
 function renderJoinRequests() {
   var box = $("requests-box"), el = $("requests-list");
@@ -1080,7 +1181,7 @@ function renderJoinRequests() {
   var seenFrom = {};
   var mine = joinRequests.filter(function (r) {
     if (r.roomCode !== roomCode || r.status !== "pending") return false;
-    if (serverNow() - tsMs(r.createdAt) >= 90000) return false; // expired (90s)
+    if (serverNow() - tsMs(r.createdAt) >= JOIN_REQ_TTL_MS) return false; // expired (30s)
     if (inRoomIds.indexOf(r.fromId) !== -1 || seenFrom[r.fromId]) return false;
     seenFrom[r.fromId] = true; return true;
   });
@@ -1101,7 +1202,7 @@ function renderJoinRequests() {
 function answerJoinRequest(reqId, accept) {
   var req = joinRequests.find(function (r) { return r.id === reqId; });
   if (!req || req.roomCode !== roomCode) return;
-  if (serverNow() - tsMs(req.createdAt) >= 90000) {
+  if (serverNow() - tsMs(req.createdAt) >= JOIN_REQ_TTL_MS) {
     db.collection("joinRequests").doc(reqId).update({ status: "expired" }).catch(function () {});
     joinRequests = joinRequests.filter(function (r) { return r.id !== reqId; });
     renderJoinRequests(); toast("That join request expired"); return;
