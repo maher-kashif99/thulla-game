@@ -359,7 +359,7 @@ $("share-code").onclick = function () {
 $("invite-accept").onclick = function () {
   if (!currentInvite) return;
   var inv = currentInvite;
-  if (serverNow() >= (inv.expiresAt || inv.createdAt + 10000)) {
+  if (serverNow() >= (inv.expiresAt || inv.createdAt + INVITE_TTL_MS)) {
     currentInvite = null; $("invite-pop").classList.add("hidden");
     db.collection("invites").doc(inv.id).update({ status: "expired" }).catch(function () {});
     if (window._pendingInvites) delete window._pendingInvites[inv.id];
@@ -371,7 +371,7 @@ $("invite-accept").onclick = function () {
     if (ok) {
       db.collection("invites").doc(inv.id).update({ status: "accepted" }).catch(function () {});
       if (window._pendingInvites) delete window._pendingInvites[inv.id];
-    } else if (serverNow() < (inv.expiresAt || inv.createdAt + 10000) &&
+    } else if (serverNow() < (inv.expiresAt || inv.createdAt + INVITE_TTL_MS) &&
         (busy.join || busy.create)) {
       // Join could not even start (busy): keep the invite and retry
       // showing it shortly instead of consuming it.

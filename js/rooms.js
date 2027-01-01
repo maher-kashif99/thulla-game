@@ -242,13 +242,26 @@ function joinRoom(code, opts) {
           tx.update(ref, { players: players, updatedAt: serverNow() });
         }
         if (permitted || r.hostId === myId) { addMe(); return; }
-        // Server recheck: host must still be present in THIS room at
-        // join time (they may have left/closed between list and tap).
-        return tx.get(db.collection("players").doc(r.hostId)).then(function (hdoc) {
-          var h = hdoc.exists ? hdoc.data() : null;
-          var hostFresh = h && isFreshOnline(cappedOnlineAt(r.hostId, h.onlineAt));
-          var present = hostFresh && h.room === code;
-          if (!present && hostFresh && !h.room) {
+        // Server recheck: host present in THIS room at join time (any
+        // session of their account), or any member present = live room.
+        // Presence used to be one flapping room field, so a host in the
+        // lobby read as away and code joins became unaccepted requests.
+        var memberIds = players.map(function (p) { return p.id; });
+        return Promise.all(memberIds.map(function (pid) {
+          return tx.get(db.collection("players").doc(pid)).then(function (d) {
+            return { id: pid, data: d.exists ? d.data() : null };
+          });
+        })).then(function (docs) {
+          var hostDoc = docs.find(function (d) { return d.id === r.hostId; });
+          var h = hostDoc ? hostDoc.data : null;
+          var hostEff = h ? effectivePresence(h, r.hostId) : null;
+          var hostFresh = !!(hostEff && hostEff.online);
+          var present = docs.some(function (d) {
+            if (!d.data) return false;
+            var eff = effectivePresence(d.data, d.id);
+            return eff.online && eff.roomList.indexOf(code) !== -1;
+          });
+          if (!present && hostFresh && !hostEff.roomList.length) {
             // Seconds-old room: host heartbeat room field may not have
             // landed yet. A host in a DIFFERENT room never passes.
             var hostJoined = 0;
@@ -732,7 +745,7 @@ function maybeTransferFinishedHost() {
   var hostPlayer = (room.players || []).find(function (p) { return p.id === room.hostId; }) || { id: room.hostId };
   var info = (window.playersDir || {})[room.hostId];
   var definitive = !!info && (!tsMs(info.onlineAt) ||
-    (isFreshOnline(info.onlineAt) && info.room && info.room !== roomCode));
+    (isFreshOnline(info.onlineAt) && ((info.roomList && info.roomList.length) || info.room) && !playerPresentInRoom({ id: room.hostId }, roomCode)));
   var touchedAgo = roomAgeMs(roomCode, room.updatedAt || room.createdAt);
   if (definitive) {
     if (!window._finishedHostGoneSince) window._finishedHostGoneSince = Date.now();

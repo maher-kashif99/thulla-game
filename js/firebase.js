@@ -141,6 +141,7 @@ var invitedIds = {}; var requestedRooms = {}; var joinRequests = []; var reserve
    Ignored/expired -> may request again after 10s. Declined by the
    host -> 1 full minute before requesting that room again. */
 var JOIN_REQ_TTL_MS = 30000;
+var INVITE_TTL_MS = 30000; // 10s expired before the third friend could tap (v12.17)
 var JOIN_REQ_EXPIRE_COOLDOWN_MS = 10000;
 var JOIN_REQ_DECLINE_COOLDOWN_MS = 60000;
 var requestCooldownUntil = {}; // roomCode -> serverNow() ms when re-request unlocks
@@ -182,6 +183,35 @@ function clearRequestCooldown(code) {
   delete requestCooldownUntil[code];
   saveRequestCooldown(code, 0);
 }
+/* Effective presence across ALL sessions of an account. One account can
+   be open in the app AND a Chrome tab: the single top-level room field
+   flapped between "in room" and "" as each session heartbeated, so a
+   host sitting in the lobby read as "host away" and the third friend's
+   room-code join was turned into a request nobody accepted (v12.17).
+   Each device/browser now heartbeats sessions[deviceId]; readers merge
+   every fresh session (legacy top-level fields still count for old
+   clients). roomList = every room a fresh session is in. */
+function effectivePresence(p, id) {
+  var now = serverNow(), bestAt = 0, rooms = [], voice = "";
+  function consider(onlineAt, room, vc) {
+    var at = cappedOnlineAt(id, onlineAt, now);
+    if (at > bestAt) bestAt = at;
+    if (isFreshOnline(at, now)) {
+      if (room && rooms.indexOf(room) === -1) rooms.push(room);
+      if (vc) voice = vc;
+    }
+  }
+  if (p) {
+    consider(p.onlineAt, p.room || "", p.voice || "");
+    var sessions = p.sessions || {};
+    Object.keys(sessions).forEach(function (sid) {
+      var s = sessions[sid] || {};
+      consider(s.onlineAt, s.room || "", s.voice || "");
+    });
+  }
+  return { onlineAt: bestAt, room: rooms[0] || "", roomList: rooms, voice: voice,
+    online: isFreshOnline(bestAt, now) };
+}
 /* Host counts as offline when their presence heartbeat is not fresh
    (app/Chrome closed sets onlineAt 0). Unknown presence (snapshot not
    loaded yet) is NOT offline, so a fresh room never flickers. */
@@ -200,8 +230,13 @@ function hostPresentForJoin(hostId, code, roomData) {
   if (!hostId) return false;
   if (hostId === me.id) return roomCode === code;
   if (playerPresentInRoom({ id: hostId }, code)) return true;
+  /* Any member demonstrably present in the room = the room is live,
+     even when the host's own presence flapped to another session.
+     An all-ghost / host-offline-alone room still request-only. */
+  var members = (roomData && roomData.players) || [];
+  if (members.some(function (p) { return playerPresentInRoom(p, code); })) return true;
   var info = (window.playersDir || {})[hostId];
-  if (!info || info.room || !isFreshOnline(info.onlineAt)) return false;
+  if (!info || (info.roomList && info.roomList.length) || info.room || !isFreshOnline(info.onlineAt)) return false;
   var created = tsMs(roomData && (roomData.createdAt || roomData.updatedAt));
   var hostJoined = 0;
   ((roomData && roomData.players) || []).forEach(function (p) {
@@ -389,17 +424,30 @@ function reserveIgnoreUntil(toId) {
    player, and auto-rejoin brought the creator back as guest #2
    (room UR2XAE, v12.16). Session tag + watchdog + longer host grace
    below close that hole. */
-var myPresenceSession = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+var myPresenceSession = (function () {
+  // Stable per browser/device (app WebView vs Chrome = two sessions,
+  // tabs of one browser share one): sessions map stays bounded.
+  try {
+    var saved = localStorage.getItem("thulla-presence-session");
+    if (saved) return saved;
+    var fresh = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+    localStorage.setItem("thulla-presence-session", fresh);
+    return fresh;
+  } catch (e) { return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10); }
+})();
 function heartbeat() {
   if (!me.name) return;
+  var myRoom = (botMode || spectating || window._creatingRoom) ? "" : (roomCode || "");
+  var myVoice = (voiceOn && roomCode && !botMode && !window._creatingRoom) ? roomCode : "";
+  var stamp = (!OFFLINE && firebase.firestore.FieldValue) ? firebase.firestore.FieldValue.serverTimestamp() : serverNow();
   var payload = {
     name: me.name, username: me.username, session: myPresenceSession,
-    onlineAt: (!OFFLINE && firebase.firestore.FieldValue) ? firebase.firestore.FieldValue.serverTimestamp() : serverNow(), room: (botMode || spectating || window._creatingRoom) ? "" : (roomCode || ""),
-    voice: (voiceOn && roomCode && !botMode && !window._creatingRoom) ? roomCode : ""
+    onlineAt: stamp, room: myRoom, voice: myVoice, sessions: {}
   };
+  payload.sessions[myPresenceSession] = { onlineAt: stamp, room: myRoom, voice: myVoice };
   // Photo data-URL is big: only rewrite it when it actually changed.
   if (window._hbPhoto !== (me.photo || "")) { payload.photo = me.photo || ""; window._hbPhoto = me.photo || ""; }
-  var sig = me.id + "|" + payload.name + "|" + payload.username + "|" + payload.room + "|" + payload.voice + "|" + ("photo" in payload ? "p" : "");
+  var sig = me.id + "|" + myPresenceSession + "|" + payload.name + "|" + payload.username + "|" + payload.room + "|" + payload.voice + "|" + ("photo" in payload ? "p" : "");
   // Same state: one write a minute is enough. Every heartbeat write is
   // delivered to every friend's players listener (quota), so unchanged
   // presence must not rewrite every 45s. A state change (room/voice/
@@ -425,8 +473,14 @@ function markOfflineNow(idOverride) {
   db.runTransaction(function (tx) {
     return tx.get(ref).then(function (doc) {
       var cur = doc.exists ? doc.data() : null;
-      if (cur && cur.session && cur.session !== myPresenceSession) return;
-      tx.set(ref, { onlineAt: 0, room: "", voice: "" }, { merge: true });
+      var upd = { sessions: {} };
+      upd.sessions[myPresenceSession] = { onlineAt: 0, room: "", voice: "" };
+      // Top-level legacy fields only if this session owns them: a
+      // closing tab must not zero the app session sitting in a room.
+      if (!cur || !cur.session || cur.session === myPresenceSession) {
+        upd.onlineAt = 0; upd.room = ""; upd.voice = "";
+      }
+      tx.set(ref, upd, { merge: true });
     });
   }).catch(function () {});
 }
@@ -589,7 +643,7 @@ function listenLobbyData() {
       var createdMs = tsMs(inv.createdAt);
       // Expiry runs from the SERVER creation time: a slow upload must
       // not arrive already expired. Legacy docs fall back to expiresAt.
-      var expiresAt = createdMs ? createdMs + 10000 : tsMs(inv.expiresAt);
+      var expiresAt = createdMs ? createdMs + INVITE_TTL_MS : tsMs(inv.expiresAt);
       if (serverNow() > expiresAt + 30000) {
         if (pruned < 20 && pruneOldDoc("invites", d.id)) pruned++;
         return;
@@ -664,11 +718,13 @@ function showNextInvite() {
   var now = serverNow();
   var list = Object.keys(window._pendingInvites || {})
     .map(function (id) { return window._pendingInvites[id]; })
-    .filter(function (inv) { return now < (inv.expiresAt || inv.createdAt + 10000); })
+    .filter(function (inv) { return now < (inv.expiresAt || inv.createdAt + INVITE_TTL_MS); })
     .filter(function (inv) { return !inviteDismissed(inv.id); })
-    // Regular invites wait until you are out of a room; a reservation is
-    // meant for someone already in a room, so it shows right away.
-    .filter(function (inv) { return inv.type === "reservation" || !(roomCode && !botMode && !spectating); })
+    // Show even when already in a room: presence can read "at home"
+    // while this session sits in a lobby, so the sender sent a plain
+    // invite — suppressing it here expired it unseen and the third
+    // friend could never join (v12.17). Accept leaves the old room
+    // only after the new join succeeds (joinRoom hadPrev path).
     .sort(function (a, b) { return (a.expiresAt || a.createdAt) - (b.expiresAt || b.createdAt); }); // oldest first: newest-first starved older invites into expiry
   if (!list.length) return;
   currentInvite = list[0];
@@ -678,13 +734,14 @@ function showNextInvite() {
     $("invite-decline").textContent = "Ignore";
   } else {
     $("invite-text").textContent = currentInvite.fromName + " invited you to play " + (currentInvite.gameType === "bluff" ? "Bluff" : "Thulla") + "!";
-    $("invite-accept").textContent = "Join Room";
+    $("invite-accept").textContent = (roomCode && !botMode && !spectating && roomCode !== currentInvite.roomCode)
+      ? "Leave & Join" : "Join Room";
     $("invite-decline").textContent = "Decline";
   }
   $("invite-pop").classList.remove("hidden");
   // Auto-dismiss when the 10-second invite expires.
   var shownId = currentInvite.id;
-  var waitMs = Math.max(1000, (currentInvite.expiresAt || now + 10000) - now);
+  var waitMs = Math.max(1000, (currentInvite.expiresAt || now + INVITE_TTL_MS) - now);
   setTimeout(function () {
     if (currentInvite && currentInvite.id === shownId) {
       pruneOldDoc("invites", shownId);
@@ -808,10 +865,12 @@ function applyPlayers(snap) {
     var p = d.data();
     if (d.id === me.id) mineRaw = p;
     if (!p.name || !p.username) return; // demo/old users hidden
-    var cappedAt = cappedOnlineAt(d.id, p.onlineAt, now);
-    var online = isFreshOnline(cappedAt, now);
+    var eff = effectivePresence(p, d.id);
+    var cappedAt = eff.onlineAt;
+    var online = eff.online;
     var entry = { id: d.id, name: p.name, username: p.username || "", photo: p.photo || "",
-      room: online ? (p.room || "") : "", voice: online ? (p.voice || "") : "",
+      room: online ? eff.room : "", roomList: online ? eff.roomList : [],
+      voice: online ? eff.voice : "",
       online: online, onlineAt: cappedAt,
       reserveIgnoreUntil: p.reserveIgnoreUntil || {}, reserveIgnoredBy: p.reserveIgnoredBy || {} };
     if (d.id !== me.id) {
@@ -855,7 +914,10 @@ function applyPlayers(snap) {
   if (mineRaw && me.name && !document.hidden &&
       !(snap.metadata && snap.metadata.hasPendingWrites)) {
     var expectedRoom = (botMode || spectating || window._creatingRoom) ? "" : (roomCode || "");
-    if ((!tsMs(mineRaw.onlineAt) || (expectedRoom && (mineRaw.room || "") !== expectedRoom)) &&
+    var mySess = (mineRaw.sessions || {})[myPresenceSession];
+    var sessBad = !mySess || !tsMs(mySess.onlineAt) ||
+      (expectedRoom && (mySess.room || "") !== expectedRoom);
+    if ((sessBad || !tsMs(mineRaw.onlineAt)) &&
         Date.now() - (window._hbWatchdogAt || 0) > 5000) {
       window._hbWatchdogAt = Date.now();
       resetHeartbeatSig(); heartbeat();
@@ -1035,9 +1097,9 @@ function refreshPresenceAges() {
     var online = isFreshOnline(p.onlineAt, now);
     if (p.online !== online) changed = true;
     p.online = online;
-    if (!online && (p.room || p.voice)) { p.room = ""; p.voice = ""; changed = true; }
+    if (!online && (p.room || p.voice)) { p.room = ""; p.roomList = []; p.voice = ""; changed = true; }
     var dir = (window.playersDir || {})[p.id];
-    if (dir && !online && (dir.room || dir.voice)) { dir.room = ""; dir.voice = ""; changed = true; }
+    if (dir && !online && (dir.room || dir.voice)) { dir.room = ""; dir.roomList = []; dir.voice = ""; changed = true; }
   });
   onlinePlayers = allPlayers.filter(function (p) { return p.online; });
   reprocessRooms(); // host crossed the offline line: drop stale lobby now
@@ -1148,7 +1210,8 @@ function renderOnline() {
 function playerPresentInRoom(p, code) {
   if (p.id === me.id) return code === roomCode;
   var info = (window.playersDir || {})[p.id];
-  return !!(info && info.room === code && isFreshOnline(info.onlineAt));
+  return !!(info && isFreshOnline(info.onlineAt) &&
+    (info.room === code || (info.roomList || []).indexOf(code) !== -1));
 }
 var _pruneAt = {};
 /* Evidence a lobby member is genuinely gone (not just heartbeat lag):
@@ -1166,7 +1229,7 @@ function playerGoneEvidence(p, code, hostPresent) {
   var info = (window.playersDir || {})[p.id];
   if (!info) return playersLoaded && joinedAge > 10 * 60 * 1000;
   if (!tsMs(info.onlineAt)) return true; // clean close
-  if (isFreshOnline(info.onlineAt)) return !!(info.room && info.room !== code);
+  if (isFreshOnline(info.onlineAt)) return !!((info.roomList && info.roomList.length) || info.room) && !playerPresentInRoom(p, code);
   var limit = hostPresent ? 10 * 60 * 1000 : 5 * 60 * 1000;
   return serverNow() - tsMs(info.onlineAt) > limit;
 }
@@ -1406,7 +1469,8 @@ function renderInviteList() {
   var inRoom = (room.players || []).map(function (p) { return p.id; });
   var inRoomNames = (room.players || []).map(function (p) { return (p.username || "").toLowerCase(); }).filter(Boolean);
   var list = onlinePlayers.filter(function (p) {
-    return p.id !== me.id && inRoom.indexOf(p.id) === -1 && p.room !== roomCode &&
+    return p.id !== me.id && inRoom.indexOf(p.id) === -1 &&
+      p.room !== roomCode && (p.roomList || []).indexOf(roomCode) === -1 &&
       inRoomNames.indexOf((p.username || "").toLowerCase()) === -1;
   });
   var _key = roomCode + "|" + list.map(function (p) {
@@ -1467,13 +1531,13 @@ function sendInvite(toId) {
   // from the server creation time, so a slow upload is not born dead.
   setTimeout(function () {
     if (invitedIds[toId]) { delete invitedIds[toId]; renderInviteList(); }
-  }, 15000);
+  }, INVITE_TTL_MS + 5000);
   withTimeout(db.collection("invites").add({
     toId: toId, fromId: me.id, fromName: me.name, type: "invite",
     roomCode: sentRoom, status: "pending", createdAt: serverTimestampOrNow(),
-    expiresAt: serverNow() + 10000, gameType: (room && room.gameType === "bluff") ? "bluff" : "thulla"
+    expiresAt: serverNow() + INVITE_TTL_MS, gameType: (room && room.gameType === "bluff") ? "bluff" : "thulla"
   }), 12000, "invite-timeout").then(function () {
-    toast("Invite sent — expires in 10 seconds");
+    toast("Invite sent — expires in 30 seconds");
   }).catch(function () {
     toast("Invite failed, try again");
     delete invitedIds[toId]; renderInviteList();
@@ -1495,14 +1559,14 @@ function sendReservation(toId) {
   reservedIds[toId] = true; lastOnlineKey = ""; renderOnline(); renderInviteList();
   setTimeout(function () {
     if (reservedIds[toId]) { delete reservedIds[toId]; lastOnlineKey = ""; renderOnline(); renderInviteList(); }
-  }, 15000);
+  }, INVITE_TTL_MS + 5000);
   withTimeout(db.collection("invites").add({
     toId: toId, fromId: me.id, fromName: me.name, type: "reservation",
     roomCode: (roomCode && !botMode && !spectating) ? roomCode : "",
-    status: "pending", createdAt: serverTimestampOrNow(), expiresAt: serverNow() + 10000,
+    status: "pending", createdAt: serverTimestampOrNow(), expiresAt: serverNow() + INVITE_TTL_MS,
     gameType: (room && room.gameType === "bluff") ? "bluff" : "thulla"
   }), 12000, "reservation-timeout").then(function () {
-    toast("Reservation sent — expires in 10 seconds");
+    toast("Reservation sent — expires in 30 seconds");
   }).catch(function () {
     toast("Reservation failed, try again");
     delete reservedIds[toId]; lastOnlineKey = ""; renderOnline(); renderInviteList();

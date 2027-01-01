@@ -12,12 +12,14 @@
     snap.forEach(function (d) {
       var p = d.data();
       if (!p.name || !p.username) return;
-      var cappedAt = cappedOnlineAt(d.id, p.onlineAt);
-      var fresh = isFreshOnline(cappedAt);
+      var eff = effectivePresence(p, d.id);
+      var cappedAt = eff.onlineAt;
+      var fresh = eff.online;
       dir[d.id] = Object.assign({}, p, {
         onlineAt: cappedAt,
-        room: fresh ? (p.room || "") : "",
-        voice: fresh ? (p.voice || "") : ""
+        room: fresh ? eff.room : "",
+        roomList: fresh ? eff.roomList : [],
+        voice: fresh ? eff.voice : ""
       });
       parts.push([d.id, p.name, p.username || "", fresh ? 1 : 0, dir[d.id].room, dir[d.id].voice,
         JSON.stringify(p.reserveIgnoreUntil || {}), JSON.stringify(p.reserveIgnoredBy || {}),
