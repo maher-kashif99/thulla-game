@@ -37,6 +37,8 @@
     if (!players || players.length < 2 || players.length > 8) {
       throw new Error("Thulla needs 2-8 players");
     }
+    if (new Set(players.map(function (p) { return p && p.id; })).size !== players.length)
+      throw new Error("Duplicate player ids");
     var deck = shuffledDeck(rng);
     if (players.length === 2) {
       // 26 random cards (13 each), Ace of Spades always included.
@@ -255,6 +257,7 @@
       }) : null;
       var remainingB = activeB.length + (pendingP ? 1 : 0);
       if (remainingB <= 1) {
+        var hadFinisher = state.finishOrder.length > 0 || !!pendingP;
         // Pending player is safe before ranking; the last remaining active
         // player (if any) is Bhabhi/last, then leavers in reverse order
         // (later leaver ranks above earlier leaver).
@@ -271,13 +274,15 @@
           if (state.finishOrder.indexOf(id) === -1) state.finishOrder.push(id);
         });
         state.status = "finished";
-        state.winner = state.finishOrder[0] || null;
+        // Nobody finished safely (e.g. pending player left): the sole
+        // remaining player is last, not also the winner.
+        state.winner = hadFinisher ? (state.finishOrder[0] || null) : null;
         state.bhabhi = activeB.length ? activeB[0].id
           : (state.leftOrder.length ? state.leftOrder[state.leftOrder.length - 1] : null);
         state.pendingWin = null;
         var w = state.players.find(function (p) { return p.id === state.winner; });
         var bh = state.players.find(function (p) { return p.id === state.bhabhi; });
-        state.event = player.name + " left the game. " + (w ? w.name + " wins Bluff! 🏆" : "Game over") +
+        state.event = player.name + " left the game. " + (w && state.winner ? w.name + " wins Bluff! 🏆" : "Game over") +
           (bh && bh.id !== state.winner ? " " + bh.name + " is last." : "");
         if (activeB.length) state.turn = state.players.findIndex(function (p) { return p.id === activeB[0].id; });
         else if (pendingP) state.turn = state.players.findIndex(function (p) { return p.id === pendingP.id; });
@@ -383,6 +388,8 @@
     if (typeof decks === "function") { rng = decks; decks = 1; }
     decks = decks === 2 ? 2 : 1;
     if (!players || players.length < 2 || players.length > 8) throw new Error("Bluff needs at least 2 players (max 8)");
+    if (new Set(players.map(function (p) { return p && p.id; })).size !== players.length)
+      throw new Error("Duplicate player ids");
     var deck = shuffledDeck(rng);
     if (decks === 2) deck = deck.concat(shuffledDeck(rng));
     var ps = players.map(function (p) { return { id: p.id, name: p.name, hand: [], out: false, finish: 0 }; });
