@@ -532,9 +532,11 @@ function saveShop(st) {
 }
 function loadCloudProfile() {
   if (!me.id || !me.username) return;
+  var _epoch = sessionEpoch, _myId = me.id;
   // Unsynced local progress (bot games / disconnect) wins over stale cloud.
   if (!botMode && isProfileDirty()) { syncProfileToCloud(); return; }
-  db.collection("players").doc(me.id).get({ source: "server" }).then(function (doc) {
+  db.collection("players").doc(_myId).get({ source: "server" }).then(function (doc) {
+    if (_epoch !== sessionEpoch || me.id !== _myId) return; // account changed mid-fetch
     if (!doc.exists) return;
     var p = doc.data();
     if (p.stats) {

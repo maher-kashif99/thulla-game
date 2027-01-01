@@ -31,14 +31,14 @@ function renderVoice() {
     spkBtn.textContent = speakerOn ? "🔊 Speaker On" : "🔈 Speaker OFF";
     spkBtn.classList.toggle("off", !speakerOn);
     if (!statusEl) return;
-    if (!room || botMode) { statusEl.innerHTML = ""; return; }
+    if (!room || botMode) { statusEl.innerHTML = ""; statusEl._vh = ""; return; }
     var inVoice = (room.players || []).filter(function (p) {
       if (p.id === me.id) return voiceOn;
       var found = allPlayers.find(function (x) { return x.id === p.id; });
       return found && found.online && found.voice === roomCode;
     });
     if (!inVoice.length) {
-      statusEl.innerHTML = '<div class="empty">No one is in voice yet</div>';
+      statusEl.innerHTML = '<div class="empty">No one is in voice yet</div>'; statusEl._vh = "";
       return;
     }
     var _vh = '<div class="voice-people">' + inVoice.map(function (p) {
@@ -110,6 +110,13 @@ setInterval(function () {
         });
       } catch (e) {}
       if (sender && sender.track === myTrack && !recvonly) return; // healthy
+      if (recvonly && entry.pc.connectionState === "connected") {
+        // recvonly/inactive direction only changes with renegotiation, which
+        // replaceTrack+direction alone never triggers: rebuild the peer.
+        closeVoicePeer(pid);
+        if (me.id < pid) connectToPeer(pid); else sendSignal(pid, "reoffer", "");
+        return;
+      }
       if (sender && sender.replaceTrack) {
         sender.replaceTrack(myTrack).then(function () {
           try { entry.pc.getTransceivers().forEach(function (tr) {
@@ -423,6 +430,15 @@ function startVoice(manual) {
   var voiceRoom = roomCode;
   var attempt = ++voiceAttempt;
   voiceStarting = true;
+  // Watchdog: a getUserMedia promise that never settles (ignored/stuck
+  // permission prompt) must not kill the Mic button until reload.
+  setTimeout(function () {
+    if (attempt === voiceAttempt && voiceStarting && !voiceOn) {
+      voiceStarting = false;
+      toast("Mic permission is pending — tap Mic to try again");
+      renderVoice();
+    }
+  }, 20000);
   // No timeout reset: while mic permission is pending this attempt owns the
   // flag, so a second startVoice() cannot run in parallel. It is cleared
   // only when this attempt settles (success, failure, or stopVoice()).
