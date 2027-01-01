@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0b3d24">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
-<script>window.APP_VERSION="12.6";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
+<script>window.APP_VERSION="12.7";try{if(localStorage.getItem("thulla-app-version")!==window.APP_VERSION){localStorage.setItem("thulla-app-version",window.APP_VERSION);if(location.search.indexOf("v="+window.APP_VERSION)===-1){var q=new URLSearchParams(location.search);q.set("v",window.APP_VERSION);location.replace(location.pathname+"?"+q.toString()+location.hash);}}}catch(e){}</script>
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <style>
@@ -85,18 +85,17 @@
   .trick-label { font-size:12px; opacity:.8; margin-bottom:6px; }
   @keyframes pop { 0% { transform:scale(.85) translateY(10px); opacity:.85; }
     100% { transform:scale(1) translateY(0); opacity:1; } }
+  /* Simple clean cards (v12.7): white always, big corner rank+suit,
+     one large centre suit for every rank — no pip clutter. */
   .pcard { width:56px; height:80px; background:#fff; border-radius:10px; color:#111; position:relative; overflow:hidden;
-    font-weight:800; font-size:17px; box-shadow:0 3px 8px rgba(0,0,0,.45); margin:0 auto 3px; border:1px solid #d1d5db; }
-  .pcard .corner{position:absolute;left:3px;top:2px;line-height:.95;text-align:center;font-size:16px;font-weight:900;min-width:17px;z-index:2}
-  .pcard .corner small{display:block;font-size:13px;line-height:1}
-  .pcard .corner.r10{letter-spacing:-1.5px;font-size:15px}
-  .pcard .corner.br{left:auto;top:auto;right:3px;bottom:2px;transform:rotate(180deg)}
-  .pcard .center{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:40px;line-height:1}
-  .pcard .pips{position:absolute;inset:0;font-size:15px;line-height:1}
-  .pcard .pips span{position:absolute;transform:translate(-50%,-50%)}
-  .pcard .pips.p10{font-size:13px}
-  body.card-size-s .pcard .pips{font-size:12px} body.card-size-s .pcard .center{font-size:32px}
-  body.card-size-l .pcard .pips{font-size:18px} body.card-size-l .pcard .center{font-size:48px}
+    font-weight:800; font-size:17px; box-shadow:0 3px 8px rgba(0,0,0,.45); margin:0 auto 3px; border:1px solid #d1d5db; opacity:1; }
+  .pcard .corner{position:absolute;left:4px;top:3px;line-height:.95;text-align:center;font-size:19px;font-weight:900;min-width:19px;z-index:2}
+  .pcard .corner small{display:block;font-size:15px;line-height:1}
+  .pcard .corner.r10{letter-spacing:-2px;font-size:17px}
+  .pcard .corner.br{left:auto;top:auto;right:4px;bottom:3px;transform:rotate(180deg)}
+  .pcard .center{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:44px;line-height:1}
+  body.card-size-s .pcard .center{font-size:34px} body.card-size-s .pcard .corner{font-size:16px}
+  body.card-size-l .pcard .center{font-size:52px} body.card-size-l .pcard .corner{font-size:22px}
   .pcard.red { color:#c62828; }
   .pcard.thulla { outline:3px solid #ff5252; }
   .hand-label { font-size:14px; margin:6px 2px; display:flex; justify-content:space-between; }
@@ -131,7 +130,7 @@
   .pcard.back .bname{font-size:11px;font-weight:800;letter-spacing:2px;border-bottom:1px solid #d4af37;padding-bottom:2px;margin-top:3px}
   .trick .pcard { width:56px; height:80px; opacity:1; margin-left:auto; margin-right:auto; }
   .hand .pcard.selected { transform:translateY(-18px) scale(1.1);
-    background:#fff8e1;
+    background:#fff;
     border:4px solid #ff1744; outline:3px solid #ffd54d; outline-offset:2px;
     box-shadow:0 0 0 3px rgba(255,23,68,.45),0 0 22px rgba(255,213,77,.95),0 16px 26px rgba(0,0,0,.55); }
   body.card-size-s .hand .pcard { width:46px; height:66px; font-size:15px; }
@@ -154,7 +153,7 @@
   .chat-box .msg b { color:#ffd54d; }
   .hand .pcard { width:56px; height:80px; cursor:pointer; transition:transform .12s; }
   .hand .pcard.legal { outline:3px solid #ffd54d; transform:translateY(-6px); }
-  .hand .pcard.illegal { opacity:.45; }
+  .hand .pcard.illegal { opacity:1; background:#fff; } /* playable = gold border only; others stay white/clear */
   .turn-banner { text-align:center; font-weight:800; font-size:17px; color:#ffd54d;
     min-height:24px; margin-bottom:8px; }
   .voice-bar { display:flex !important; gap:8px; margin-bottom:8px; position:sticky; top:8px; z-index:50; background:rgba(3,40,24,.92); padding:6px; border-radius:14px; }
@@ -297,7 +296,7 @@
   <button class="menu-item" id="menu-get-apk">📥 Get APK File</button>
   <button class="menu-item" id="menu-check-update">⬆️ Check for Updates</button>
   <button class="menu-item" id="menu-logout">🚪 Log Out</button>
-  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v12.6</div>
+  <div class="credit" style="margin-top:16px">Developed By Maher Kashif Ali Purbana · v12.7</div>
 </aside>
 <div class="wrap">
   <h1>♠ Thulla Game</h1>
@@ -528,7 +527,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="game-engine.js?v=12.6"></script>
+<script src="game-engine.js?v=12.7"></script>
 <script>
 "use strict";
 var FIREBASE_CONFIG = {
@@ -698,30 +697,10 @@ function show(screen) {
 function cardHtml(card, extraClass) {
   var suit=E.suitOf(card), rank=E.rankOf(card), glyph=SUIT_GLYPH[suit]||"?";
   var red=(suit==="H"||suit==="D")?" red":"";
-  /* Pip layouts per DESIGN_REFERENCE: A/K/Q/J one large centre suit;
-     2-10 full standard pip layout so number cards never look like Aces. */
-  var L=33,R=67,C=50;
-  var PIPS={
-    "2":[[C,20],[C,80]],
-    "3":[[C,20],[C,50],[C,80]],
-    "4":[[L,20],[R,20],[L,80],[R,80]],
-    "5":[[L,20],[R,20],[C,50],[L,80],[R,80]],
-    "6":[[L,20],[R,20],[L,50],[R,50],[L,80],[R,80]],
-    "7":[[L,20],[R,20],[C,35],[L,50],[R,50],[L,80],[R,80]],
-    "8":[[L,20],[R,20],[C,35],[L,50],[R,50],[C,65],[L,80],[R,80]],
-    "9":[[L,18],[R,18],[L,39],[R,39],[C,50],[L,61],[R,61],[L,82],[R,82]],
-    "10":[[L,16],[R,16],[C,27],[L,38],[R,38],[L,62],[R,62],[C,73],[L,84],[R,84]]
-  };
-  var body;
-  if (PIPS[rank]) {
-    body='<div class="pips'+(rank==="10"?" p10":"")+'">'+PIPS[rank].map(function(xy){
-      return '<span style="left:'+xy[0]+'%;top:'+xy[1]+'%">'+glyph+'</span>';
-    }).join("")+'</div>';
-  } else {
-    body='<div class="center">'+glyph+'</div>';
-  }
+  /* Simple clean design (v12.7): big rank+suit corner, mirrored corner,
+     one large centre suit for ALL ranks — no pip layout/clutter. */
   var cornerCls="corner"+(rank==="10"?" r10":"");
-  return '<div class="pcard'+red+" "+(extraClass||"")+'"><div class="'+cornerCls+'">'+esc(rank)+'<small>'+glyph+'</small></div>'+body+'<div class="'+cornerCls+' br">'+esc(rank)+'<small>'+glyph+'</small></div></div>';
+  return '<div class="pcard'+red+" "+(extraClass||"")+'"><div class="'+cornerCls+'">'+esc(rank)+'<small>'+glyph+'</small></div><div class="center">'+glyph+'</div><div class="'+cornerCls+' br">'+esc(rank)+'<small>'+glyph+'</small></div></div>';
 }
 
 /* ---------- server clock ---------- */
