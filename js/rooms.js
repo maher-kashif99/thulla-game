@@ -5,6 +5,13 @@ function makeCode() {
   for (var i = 0; i < 6; i++) code += chars[Math.floor(Math.random() * chars.length)];
   return code;
 }
+function setRoomCreatingSkeleton(on) {
+  var el = $("room-creating");
+  if (el) el.classList.toggle("hidden", !on);
+  ["copy-code", "share-code", "refresh-lobby"].forEach(function (id) {
+    var b = $(id); if (b) b.disabled = !!on;
+  });
+}
 function createRoom() {
   if (!requireLogin()) return;
   if (OFFLINE || !navigator.onLine) { toast("Offline — multiplayer rooms need internet. Bot games are available."); return; }
@@ -16,65 +23,87 @@ function createRoom() {
   busy.create = true;
   var epoch = sessionEpoch, myId = me.id, myName = me.name,
       myUsername = me.username, myPhoto = me.photo || "";
+  var gameType = window.selectedGameType || "thulla";
+  var isPrivate = !!window.selectedPrivate;
   if (roomCode || botMode || spectating) leaveRoom(true);
   $("create-room").disabled = true;
   invitedIds = {};
-  var tries = 0, lastTriedCode = null;
+  var token = (window._createToken = (window._createToken || 0) + 1);
+  var tries = 0;
+  function showSkeleton(code) {
+    // Instant lobby (Kashif: click -> skeleton, processing in background).
+    // Placeholder only: invites/share/start/chat stay locked until the
+    // transactional claim confirms this exact code on the server.
+    roomCode = code;
+    room = { hostId: myId, hostName: myName, status: "lobby", private: isPrivate,
+      gameType: gameType, bluffDecks: 1,
+      players: [{ id: myId, name: myName, username: myUsername, photo: myPhoto, joinedAt: Date.now() }],
+      game: null, chat: [], createdAt: Date.now(), updatedAt: Date.now() };
+    window._creatingRoom = code;
+    show("lobby"); renderRoom(); setRoomCreatingSkeleton(true);
+  }
   var attempt = function () {
-    if (tries > 0) roomCode = makeCode();
-    lastTriedCode = roomCode;
-    var ref = db.collection("rooms").doc(roomCode);
+    var code = makeCode();
+    if (window._createToken === token && epoch === sessionEpoch) showSkeleton(code);
+    var ref = db.collection("rooms").doc(code);
     // Transactional claim: get-then-set could overwrite another room that
     // claimed the same code at the same moment.
     return db.runTransaction(function (tx) {
       return tx.get(ref).then(function (doc) {
         if (doc.exists) throw new Error("code-taken");
         tx.set(ref, {
-          hostId: myId, hostName: myName, status: "lobby", private: !!window.selectedPrivate, gameType: window.selectedGameType || "thulla", bluffDecks: 1,
+          hostId: myId, hostName: myName, status: "lobby", private: isPrivate, gameType: gameType, bluffDecks: 1,
           players: [{ id: myId, name: myName, username: myUsername, photo: myPhoto, joinedAt: Date.now() }],
           game: null, createdAt: Date.now(), updatedAt: Date.now()
         });
       });
-    }).catch(function (e) {
+    }).then(function () { return code; }).catch(function (e) {
       if (e && e.message === "code-taken" && ++tries < 5) return attempt();
       throw e;
     });
   };
-  roomCode = makeCode(); window._roomCreatedAt = Date.now();
-  var createdCode = lastTriedCode || roomCode;
-  // Use the transactional claim above: if the code already exists, attempt()
-  // retries with a fresh code instead of overwriting that room.
-  attempt().then(function () {
-      createdCode = roomCode;
-      if (epoch !== sessionEpoch || me.id !== myId) {
-        // Logged out (or switched account) while creating: do not enter
-        // or resurrect the session; remove the orphan room membership.
-        if (roomCode === createdCode) roomCode = null;
+  window._roomCreatedAt = Date.now();
+  attempt().then(function (createdCode) {
+      var cancelled = window._createToken !== token;
+      if (window._creatingRoom === createdCode) window._creatingRoom = null;
+      setRoomCreatingSkeleton(false);
+      if (cancelled || epoch !== sessionEpoch || me.id !== myId) {
+        // Left/logged out while creating: never resurrect into the room;
+        // remove the just-claimed orphan membership.
+        if (roomCode === createdCode) { roomCode = null; room = null; }
         removePlayerFromRoom(createdCode, myId, null);
         return;
       }
+      roomCode = createdCode;
       window._roomCreatedAt = Date.now(); enterRoom(); heartbeat();
+      if (typeof showNextInvite === "function") showNextInvite();
     })
     .catch(function () {
-      if (epoch !== sessionEpoch) return;
-      toast("Could not create room. Check internet."); if (roomCode === createdCode) roomCode = null;
+      var cancelled = window._createToken !== token;
+      window._creatingRoom = null; setRoomCreatingSkeleton(false);
+      if (cancelled || epoch !== sessionEpoch) return;
+      toast("Could not create room. Check internet.");
+      roomCode = null; room = null; show("home");
+      if (typeof showNextInvite === "function") showNextInvite();
     })
     .finally(function () { busy.create = false; $("create-room").disabled = false; });
 }
 function joinRoom(code, opts) {
-  if (!requireLogin()) return;
-  if (OFFLINE || !navigator.onLine) { toast("Offline — multiplayer rooms need internet. Bot games are available."); return; }
-  if (busy.join || busy.create) { toast("Please wait…"); return; }
+  if (!requireLogin()) return Promise.resolve(false);
+  if (OFFLINE || !navigator.onLine) { toast("Offline — multiplayer rooms need internet. Bot games are available."); return Promise.resolve(false); }
+  if (busy.join || busy.create) { toast("Please wait…"); return Promise.resolve(false); }
   code = (code || "").trim().toUpperCase();
-  if (!/^[A-Z0-9]{6}$/.test(code)) { toast("Enter a valid 6-character room code"); return; }
+  if (!/^[A-Z0-9]{6}$/.test(code)) { toast("Enter a valid 6-character room code"); return Promise.resolve(false); }
   busy.join = true;
+  var joinBtn = $("join-room"), joinBtnText = joinBtn ? joinBtn.textContent : "";
+  if (joinBtn) { joinBtn.disabled = true; joinBtn.textContent = "Joining…"; }
   var epoch = sessionEpoch, myId = me.id, myName = me.name,
       myUsername = me.username, myPhoto = me.photo || "";
   var ref;
   try { ref = db.collection("rooms").doc(code); }
-  catch (e) { busy.join = false; toast("Could not join room."); return; }
+  catch (e) { busy.join = false; if (joinBtn) { joinBtn.disabled = false; joinBtn.textContent = joinBtnText; } toast("Could not join room."); return Promise.resolve(false); }
   // Validate first: a wrong/full code must not kick us out of our current room.
-  ref.get({ source: "server" }).then(function (pre) {
+  return ref.get({ source: "server" }).then(function (pre) {
     if (!pre.exists) throw new Error("Room not found. Check the code.");
     var pr = pre.data(), pp = pr.players || [];
     if (!pp.some(function (x) { return x.id === myId; })) {
@@ -106,14 +135,14 @@ function joinRoom(code, opts) {
         removePlayerFromRoom(code, myId, null); // stale session: undo membership
         return;
       }
-      roomCode = code; enterRoom(); heartbeat();
+      roomCode = code; enterRoom(); heartbeat(); return true;
     });
   }).catch(function (e) {
-      if (e && (e.message === "join-cancelled" || e.message === "session-changed")) return;
-      if (epoch !== sessionEpoch) return;
-      toast(e.message || "Could not join room.");
+      if (e && (e.message === "join-cancelled" || e.message === "session-changed")) return false;
+      if (epoch !== sessionEpoch) return false;
+      toast(e.message || "Could not join room."); return false;
     })
-    .finally(function () { busy.join = false; });
+    .finally(function () { busy.join = false; if (joinBtn) { joinBtn.disabled = false; joinBtn.textContent = joinBtnText; } });
 }
 function enterRoom() {
   if (leftRoomCode === roomCode) leftRoomCode = null; // explicit (re)entry
@@ -176,7 +205,14 @@ function enterRoom() {
       }
       return;
     }
+    var _pendChat = ((room && room.chat) || []).filter(function (m) { return m.pending; });
     room = fresh;
+    if (_pendChat.length) {
+      var _known = {};
+      (room.chat || []).forEach(function (m) { _known[m.from + "|" + m.at + "|" + m.text] = true; });
+      _pendChat = _pendChat.filter(function (m) { return !_known[m.from + "|" + m.at + "|" + m.text]; });
+      if (_pendChat.length) room.chat = (room.chat || []).concat(_pendChat).slice(-30);
+    }
     renderRoom();
   }, function () { pollRoom(); });
 }
@@ -185,11 +221,21 @@ function enterRoom() {
    expectedVersion guards against removing on stale state. */
 function removePlayerFromRoom(code, pid, expectedVersion) {
   var ref = db.collection("rooms").doc(code);
+  var removed = false;
   return db.runTransaction(function (tx) {
     return tx.get(ref).then(function (doc) {
       if (!doc.exists) return;
       var r = doc.data();
       if (expectedVersion != null && (!r.game || r.game.version !== expectedVersion)) return;
+      if (expectedVersion != null) {
+        // Turn player's own recent chat/emoji = present, even though it
+        // does not change game version. Others' chat does not block.
+        var lastChat = (r.chat || []).filter(function (m) { return m.from === pid; }).pop();
+        var chatAge = lastChat ? Date.now() - (lastChat.at || 0) : Infinity;
+        var emojiAge = (r.emoji && r.emoji.from === pid) ? Date.now() - (r.emoji.at || 0) : Infinity;
+        if ((chatAge >= 0 && chatAge < 60000) || (emojiAge >= 0 && emojiAge < 60000)) return;
+      }
+      removed = (r.players || []).some(function (p) { return p.id === pid; });
       // No updatedAt activity guard here: expectedVersion already aborts
       // if any move landed since the away watch started, and chat/emoji
       // refreshing updatedAt let a chatting room block removal forever
@@ -207,9 +253,11 @@ function removePlayerFromRoom(code, pid, expectedVersion) {
       }
       tx.update(ref, upd);
     });
-  }).catch(function () {});
+  }).then(function () { return removed; }).catch(function () { return false; });
 }
 function leaveRoom(removeMe) {
+  if (removeMe && roomCode && typeof expireMyPendingInvites === "function") expireMyPendingInvites(roomCode);
+  if (window._creatingRoom) { window._createToken = (window._createToken || 0) + 1; window._creatingRoom = null; setRoomCreatingSkeleton(false); }
   lastEmojiAt = 0; lastChatKey = "";
   window._backLeaveArmed = false; window._backLeaveArmedFor = null;
   if (window._backLeaveTimer) { clearTimeout(window._backLeaveTimer); window._backLeaveTimer = null; }
@@ -292,6 +340,7 @@ function showFloatEmoji(emoji, who) {
 }
 var lastEmojiSentAt = 0;
 function sendEmoji(emoji) {
+  if (window._creatingRoom) { toast("Room is being created…"); return; }
   if (spectating && room && room.status === "playing") { toast("Spectators cannot send emoji during the game"); return; }
   var now = Date.now();
   if (now - lastEmojiSentAt < 2000) {
@@ -307,6 +356,7 @@ function sendEmoji(emoji) {
 }
 var lastChatSentAt = 0;
 function sendChat(where) {
+  if (window._creatingRoom) { toast("Room is being created…"); return; }
   if (spectating && room && room.status === "playing") { toast("Spectators cannot chat during the game"); return; }
   var input0 = $("chat-input-" + where);
   if (!input0 || !input0.value.trim()) return; // empty Send must not arm the rate limit
@@ -332,20 +382,30 @@ function sendChat(where) {
     return;
   }
   if (!roomCode) return;
+  var _chatRoomCode = roomCode;
+  if (room) { room.chat = (room.chat || []).concat([Object.assign({}, msg, { pending: true })]).slice(-30); lastChatKey = ""; renderChat(); }
   // Keep only the last 30 messages in the document: arrayUnion grew the
   // room doc without limit, and chat must count as room activity.
-  var ref = db.collection("rooms").doc(roomCode);
-  db.runTransaction(function (tx) {
+  var ref = db.collection("rooms").doc(_chatRoomCode);
+  window._roomChatQueue = (window._roomChatQueue || Promise.resolve()).then(function () {
+    return db.runTransaction(function (tx) {
     return tx.get(ref).then(function (doc) {
       if (!doc.exists) throw new Error("room-missing");
       var chat = ((doc.data() || {}).chat || []).concat([msg]).slice(-30);
       tx.update(ref, { chat: chat, updatedAt: Date.now() });
     });
+    });
   }).catch(function (err) {
+    if (room && roomCode === _chatRoomCode) {
+      room.chat = (room.chat || []).filter(function (m) {
+        return !(m.pending && m.at === msg.at && m.text === text);
+      });
+      lastChatKey = ""; renderChat();
+    }
     toast(err && err.code === "permission-denied"
       ? "Message not sent — server permission issue"
       : "Message not sent — check internet");
-    if (!input.value) input.value = text; // do not lose the typed message
+    if (roomCode === _chatRoomCode && !input.value) input.value = text; // do not lose / misdirect the typed message
   });
 }
 var lastChatKey = "";
@@ -358,10 +418,11 @@ function renderChat() {
   ["lobby", "game"].forEach(function (where) {
     var el = $("chat-list-" + where);
     if (!el) return;
+    var nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     el.innerHTML = msgs.length ? msgs.slice(-30).map(function (m) {
       return '<div class="msg"><b>' + esc(m.name) + ":</b> " + esc(m.text) + "</div>";
     }).join("") : '<div class="empty">No messages yet</div>';
-    el.scrollTop = el.scrollHeight;
+    if (nearBottom) el.scrollTop = el.scrollHeight;
   });
 }
 var emojiChatWired = false;
@@ -396,7 +457,7 @@ function renderRoom() {
   }
   if (room.status === "lobby") {
     show("lobby");
-    $("lobby-code").textContent = roomCode + "  •  " + (room.gameType === "bluff" ? "🃏 Bluff" : "♠ Thulla") + (room.private ? "  •  🔒 Private" : "  •  🌐 Open");
+    $("lobby-code").textContent = (window._creatingRoom ? "••••••" : roomCode) + "  •  " + (room.gameType === "bluff" ? "🃏 Bluff" : "♠ Thulla") + (room.private ? "  •  🔒 Private" : "  •  🌐 Open");
     $("lobby-count").textContent = room.players.length;
     $("lobby-players").innerHTML = room.players.map(function (p, pIdx) {
       var info = playerInfo(p.id, p);
@@ -408,7 +469,7 @@ function renderRoom() {
         (p.id === me.id ? '<span class="badge">you</span>' : "") + "</div>";
     }).join("");
     $("start-game").classList.toggle("hidden", !isHost());
-    $("start-game").disabled = !!busy.start || room.players.length < 2;
+    $("start-game").disabled = !!busy.start || !!window._creatingRoom || room.players.length < 2;
     $("start-game").textContent = room.players.length < 2
       ? "Start Game (need 1 more)" : "Start Game (" + room.players.length + " players)";
     $("lobby-wait").classList.toggle("hidden", isHost());
@@ -485,6 +546,7 @@ function maybeTransferFinishedHost() {
   }).then(function () { if (roomCode === code) pollRoom(); }).catch(function () {});
 }
 function startGame() {
+  if (window._creatingRoom) { toast("Room is being created…"); return; }
   if (spectating || !isHost() || busy.start) return; busy.start = true;
   $("start-game").disabled = true;
   prevGameSnap = null;

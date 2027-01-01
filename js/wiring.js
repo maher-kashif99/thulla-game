@@ -311,6 +311,7 @@ $("speaker-btn-game").onclick = toggleSpeaker;
 $("join-room").onclick = function () { joinRoom($("join-code").value); };
 $("start-game").onclick = startGame;
 function setBluffDecks(n) {
+  if (window._creatingRoom) { toast("Room is being created…"); return; }
   if (!roomCode || !isHost() || !room || room.status !== "lobby" || room.gameType !== "bluff") return;
   db.collection("rooms").doc(roomCode).update({ bluffDecks: n, updatedAt: Date.now() })
     .then(function () { toast(n === 2 ? "2 decks (104 cards) selected" : "1 deck (52 cards) selected"); })
@@ -329,7 +330,7 @@ $("menu-logout").onclick = function () {
   ["thulla-id","thulla-name","thulla-username","thulla-photo","thulla-last-room"]
     .forEach(function (k) { profileRemove(k); });
   me = { id: "p" + Math.random().toString(36).slice(2, 10), name: "", username: "", photo: "" };
-  pendingPhoto = ""; selectedCard = null; invitedIds = {}; requestedRooms = {};
+  pendingPhoto = ""; selectedCard = null; invitedIds = {}; requestedRooms = {}; reservedIds = {}; joinRequests = [];
   allPlayers = []; onlinePlayers = []; openRooms = []; liveGames = [];
   window.playersDir = {}; playersLoaded = false; lastOnlineKey = "";
   currentInvite = null; window._pendingInvites = {}; $("invite-pop").classList.add("hidden");
@@ -343,7 +344,7 @@ $("refresh-lobby").onclick = function () { heartbeat(); pollLobbyData(); pollRoo
 $("leave-game").onclick = function () { if (!botMode && room && room.status === "playing" && !confirm("Leave this game? You will be removed, your cards will be discarded, and the remaining players will continue. No bot will play for you.")) return; leaveRoom(true); };
 $("result-home").onclick = function () { leaveRoom(true); };
 $("copy-code").onclick = function () {
-  if (!roomCode) return;
+  if (!roomCode || window._creatingRoom) { toast("Room is being created…"); return; }
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(roomCode).then(function () {
       toast("Code copied: " + roomCode);
@@ -351,25 +352,40 @@ $("copy-code").onclick = function () {
   } else toast("Room code: " + roomCode);
 };
 $("share-code").onclick = function () {
+  if (!roomCode || window._creatingRoom) { toast("Room is being created…"); return; }
   var text = "Join my Thulla game! Open https://maher-kashif99.github.io/thulla-game/?room=" +
     roomCode + " or enter room code: " + roomCode;
   if (navigator.share) navigator.share({ title: "Thulla Game", text: text }).catch(function () {});
   else if (navigator.clipboard) { navigator.clipboard.writeText(text); toast("Invite copied — paste it to friends"); }
 };
 $("invite-accept").onclick = function () {
-  $("invite-pop").classList.add("hidden");
-  if (currentInvite) {
-    var inv = currentInvite; currentInvite = null;
-    db.collection("invites").doc(inv.id).update({ status: "accepted" }).catch(function () {});
+  if (!currentInvite) return;
+  var inv = currentInvite;
+  if (serverNow() >= (inv.expiresAt || inv.createdAt + 10000)) {
+    currentInvite = null; $("invite-pop").classList.add("hidden");
+    db.collection("invites").doc(inv.id).update({ status: "expired" }).catch(function () {});
     if (window._pendingInvites) delete window._pendingInvites[inv.id];
-    if (inv.type === "reservation") {
-      if (roomCode || botMode || spectating) leaveRoom(true);
-      if (inv.roomCode) setTimeout(function () { joinRoom(inv.roomCode, { skipConfirm: true }); }, 300);
-      else toast(inv.fromName + " is waiting for you");
-    } else {
-      joinRoom(inv.roomCode, { skipConfirm: true });
+    toast("Invite expired"); showNextInvite(); return;
+  }
+  $("invite-pop").classList.add("hidden");
+  currentInvite = null;
+  var done = function (ok) {
+    if (ok) {
+      db.collection("invites").doc(inv.id).update({ status: "accepted" }).catch(function () {});
+      if (window._pendingInvites) delete window._pendingInvites[inv.id];
+    } else if (serverNow() < (inv.expiresAt || inv.createdAt + 10000)) {
+      // Join failed (busy/full/started): invite is not consumed; show again.
+      if (window._pendingInvites) window._pendingInvites[inv.id] = inv;
     }
     showNextInvite();
+  };
+  if (inv.type === "reservation" && !inv.roomCode) {
+    if (roomCode || botMode || spectating) leaveRoom(true);
+    toast(inv.fromName + " is waiting for you"); done(true);
+  } else {
+    // joinRoom validates the target first and only then leaves the
+    // current room: a full/started/deleted target must not strand us.
+    joinRoom(inv.roomCode, { skipConfirm: true }).then(done);
   }
 };
 $("invite-decline").onclick = function () {

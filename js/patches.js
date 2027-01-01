@@ -94,8 +94,9 @@
       voicePeers[tp.id].pc.connectionState === "connected");
     if (!stillOffline || recent2 || voice2) { turnWatch = { key: "", since: 0 }; return; }
     turnWatch = { key: "", since: 0 };
-    toast("🚪 " + tp.name + " was away — removed, game continues");
-    removePlayerFromRoom(roomCode, tp.id, g.version);
+    removePlayerFromRoom(roomCode, tp.id, g.version).then(function (removed) {
+      if (removed) toast("🚪 " + tp.name + " was away — removed, game continues");
+    });
   }, 1000);
 
   /* 8. Settings during a game got overwritten by the next move */

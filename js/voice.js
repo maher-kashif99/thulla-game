@@ -1,7 +1,7 @@
 /* Voice chat (WebRTC) — split from index.html v12.9. Load order matters: see index.html. */
 "use strict";
 var voiceOn = false, micOn = true, speakerOn = true, localStream = null, voicePeers = {}, voiceSignalUnsub = null;
-var speakingNow = {}, analysers = {}, handledSignals = {};
+var speakingNow = {}, analysers = {}, handledSignals = {}, voiceByeAt = {};
 var ICE_SERVERS = [
   { urls: "stun:stun.relay.metered.ca:80" },
   { urls: "turn:global.relay.metered.ca:80", username: "0d6807a2baa5f6866d6aa722", credential: "xU9nd8/evwXIjw7I" },
@@ -100,16 +100,18 @@ setInterval(function () {
     Object.keys(voicePeers).forEach(function (pid) {
       var entry = voicePeers[pid];
       if (!entry || !entry.pc || entry.pc.connectionState === "closed") return;
-      var sender = null, recvonly = false;
+      var sender = null, recvonly = false, healthy = false;
       try {
         entry.pc.getTransceivers().forEach(function (tr) {
           if (tr.receiver && tr.receiver.track && tr.receiver.track.kind === "audio") {
+            if ((tr.direction === "sendrecv" || tr.direction === "sendonly") &&
+                tr.sender && tr.sender.track === myTrack) healthy = true;
             if (tr.direction === "recvonly" || tr.direction === "inactive") recvonly = true;
             if (tr.sender && tr.sender.track && tr.sender.track.kind === "audio") sender = tr.sender;
           }
         });
       } catch (e) {}
-      if (sender && sender.track === myTrack && !recvonly) return; // healthy
+      if (healthy) return; // a leftover inactive m-line must not rebuild a healthy peer
       if (recvonly && entry.pc.connectionState === "connected") {
         // recvonly/inactive direction only changes with renegotiation, which
         // replaceTrack+direction alone never triggers: rebuild the peer.
@@ -138,6 +140,19 @@ setInterval(function () {
   // Remote audio element paused by autoplay policy: retry (cheap, 8s).
   if (speakerOn) document.querySelectorAll("audio[id^='voice-audio-']").forEach(function (a) {
     if (a.paused && a.srcObject) a.play().catch(function () {});
+  });
+  // Lost offer/reoffer retry: unconnected peer older than 8s gets a fresh
+  // offer (initiator) or reoffer request (non-initiator), throttled.
+  Object.keys(voicePeers).forEach(function (pid) {
+    var entry = voicePeers[pid];
+    if (!entry || !entry.pc) return;
+    var st = entry.pc.connectionState;
+    if (st === "connected" || st === "closed" || st === "failed") return;
+    if (Date.now() - entry.createdAt < 8000) return;
+    if (Date.now() - (entry.lastRetryAt || 0) < 16000) return;
+    entry.lastRetryAt = Date.now();
+    if (me.id < pid) { closeVoicePeer(pid); connectToPeer(pid); }
+    else sendSignal(pid, "reoffer", "");
   });
   connectVoicePeers();
 }, 8000);
@@ -228,7 +243,7 @@ function makePeer(pid) {
       pc.createOffer({ iceRestart: true }).then(function (offer) {
         return pc.setLocalDescription(offer);
       }).then(function () {
-        sendSignal(pid, "offer", JSON.stringify(pc.localDescription));
+        if (voicePeers[pid] && voicePeers[pid].pc === pc) sendSignal(pid, "offer", JSON.stringify(pc.localDescription));
       }).catch(function () {});
     }
     renderVoice();
@@ -251,7 +266,7 @@ function connectToPeer(pid) {
     entry.pc.createOffer().then(function (offer) {
       return entry.pc.setLocalDescription(offer);
     }).then(function () {
-      sendSignal(pid, "offer", JSON.stringify(entry.pc.localDescription));
+      if (voicePeers[pid] === entry) sendSignal(pid, "offer", JSON.stringify(entry.pc.localDescription));
     }).catch(function () {});
   }
 }
@@ -264,6 +279,9 @@ function connectVoicePeers() {
     // only close when they actually left the room. Failed/disconnected-long
     // peers are rebuilt in connectToPeer.
     if (!member) closeVoicePeer(pid);
+    else if (found && found.online && found.voice !== roomCode &&
+        voicePeers[pid] && voicePeers[pid].pc.connectionState !== "connected")
+      closeVoicePeer(pid); // zombie entry for a member who left voice
   });
   (room.players || []).forEach(function (p) {
     if (p.id === me.id) return;
@@ -273,18 +291,23 @@ function connectVoicePeers() {
   renderVoice();
 }
 function handleSignal(sig) {
-  try { handleSignalInner(sig); } catch (e) { if (Date.now() - (window._voiceErrAt||0) > 15000) { window._voiceErrAt = Date.now(); toast("🎤 Voice signal error — retrying…"); } }
+  try { return handleSignalInner(sig); } catch (e) { if (Date.now() - (window._voiceErrAt||0) > 15000) { window._voiceErrAt = Date.now(); toast("🎤 Voice signal error — retrying…"); } return true; }
 }
 function handleSignalInner(sig) {
-  if (!voiceOn || !roomCode || botMode || spectating) return;
+  if (!voiceOn || !roomCode || botMode || spectating) return false;
   var pid = sig.from;
-  if (!pid || pid === me.id) return;
-  if (sig.type === "bye") { closeVoicePeer(pid); renderVoice(); return; }
-  if (room && !(room.players || []).some(function (p) { return p.id === pid; })) return;
+  if (!pid || pid === me.id) return true;
+  if (sig.type === "bye") {
+    voiceByeAt[pid] = Math.max(voiceByeAt[pid] || 0, tsMs(sig.createdAt) || serverNow());
+    closeVoicePeer(pid); renderVoice(); return true;
+  }
+  if ((voiceByeAt[pid] || 0) >= tsMs(sig.createdAt) && tsMs(sig.createdAt)) return true; // trailing signal from old session
+  if (room && !(room.players || []).some(function (p) { return p.id === pid; })) return false; // join race: keep doc, retry via poll
   if (sig.type === "reoffer") {
     if (me.id < pid) { closeVoicePeer(pid); connectToPeer(pid); }
-    return;
+    return true;
   }
+  if ((sig.type === "ice" || sig.type === "answer") && !voicePeers[pid]) return true; // never zombie-create
   var entry = makePeer(pid);
   if (sig.type === "offer") {
     var _offerDesc = new RTCSessionDescription(JSON.parse(sig.data));
@@ -300,7 +323,7 @@ function handleSignalInner(sig) {
       }).then(function (answer) {
         return entry.pc.setLocalDescription(answer);
       }).then(function () {
-        sendSignal(pid, "answer", JSON.stringify(entry.pc.localDescription));
+        if (voicePeers[pid] === entry) sendSignal(pid, "answer", JSON.stringify(entry.pc.localDescription));
       }).catch(function () {});
   } else if (sig.type === "answer") {
     entry.pc.setRemoteDescription(new RTCSessionDescription(JSON.parse(sig.data)))
@@ -314,6 +337,7 @@ function handleSignalInner(sig) {
     if (entry.remoteSet) entry.pc.addIceCandidate(cand).catch(function () {});
     else entry.pendingIce.push(cand);
   }
+  return true;
 }
 var voiceStarting = false, voiceAttempt = 0;
 /* Single shared mic request: the iOS sound gate (askMic) and startVoice()
@@ -402,13 +426,13 @@ function recoverMic() {
   });
 }
 window.recoverMic = recoverMic;
-function voiceBackupPoll(onSignals) {
+function voiceBackupPoll(onSignals, pollRoomCode) {
   // Backup signal check: every 10s until a peer is connected (a stuck peer
   // resets after 25s, so 60s would miss it), then every 60s to save quota.
   if (window._voiceSignalPoll) clearInterval(window._voiceSignalPoll);
   window._voicePollLast = 0;
   window._voiceSignalPoll = setInterval(function () {
-    if (!voiceOn || !roomCode) return;
+    if (!voiceOn || !roomCode || (pollRoomCode && roomCode !== pollRoomCode)) return;
     var anyConnected = Object.keys(voicePeers).some(function (pid) {
       return voicePeers[pid] && voicePeers[pid].pc && voicePeers[pid].pc.connectionState === "connected";
     });
@@ -418,22 +442,24 @@ function voiceBackupPoll(onSignals) {
   }, 10000);
 }
 function startVoice(manual) {
+  if (window._creatingRoom) { toast("Room is being created…"); return; }
   if (voiceStarting) return;
-  if (manual) window._micDeniedAt = 0; // explicit tap always retries the mic
+  if (manual) { window._micDeniedAt = 0; window._restoreMicOn = undefined; } // explicit tap always retries the mic, unmuted
   if (voiceOn && localStream) { recoverMic(); return; } // live: no-op; dead/muted: re-acquire
   if (spectating) { toast("Spectators cannot join voice"); return; }
   if (botMode) { toast("Voice chat is not available in bot games"); return; }
   if (!roomCode) { toast("Join a room first to use voice"); return; }
   var _gate = document.getElementById("sound-gate");
   if (_gate && !_gate.classList.contains("hidden") && !window._iosAudioUnlocked) return; // gate tap starts voice
-  if (voiceOn && !localStream) stopVoice(); // upgrade listen-only to mic
+  var wasListenOnly = voiceOn && !localStream; // keep hearing until mic is acquired
   var voiceRoom = roomCode;
   var attempt = ++voiceAttempt;
   voiceStarting = true;
   // Watchdog: a getUserMedia promise that never settles (ignored/stuck
   // permission prompt) must not kill the Mic button until reload.
   setTimeout(function () {
-    if (attempt === voiceAttempt && voiceStarting && !voiceOn) {
+    if (attempt === voiceAttempt && voiceStarting && !localStream) {
+      voiceAttempt++; // late grant must not join in background / after toast
       voiceStarting = false;
       toast("Mic permission is pending — tap Mic to try again");
       renderVoice();
@@ -460,6 +486,10 @@ function startVoice(manual) {
       return;
     }
     voiceStarting = false;
+    if (wasListenOnly) {
+      Object.keys(voicePeers).forEach(function (pid) { closeVoicePeer(pid); });
+      if (voiceSignalUnsub) { voiceSignalUnsub(); voiceSignalUnsub = null; }
+    }
     localStream = stream; voiceOn = true;
     micOn = window._restoreMicOn !== false; window._restoreMicOn = undefined;
     stream.getAudioTracks().forEach(function (t) { t.enabled = micOn; });
@@ -468,24 +498,31 @@ function startVoice(manual) {
     var onSignals = function (snap) {
       snap.forEach(function (doc) {
         if (Object.keys(handledSignals).length > 500) { var cutoff = Date.now() - 600000; Object.keys(handledSignals).forEach(function (k) { if (handledSignals[k] < cutoff) delete handledSignals[k]; }); }
+        if (roomCode !== voiceRoom) return;
         if (handledSignals[doc.id]) return;
-        handledSignals[doc.id] = Date.now();
         var sig = doc.data();
         // Old offers/ICE left in the room replayed on rejoin and broke peers.
         if (serverNow() - tsMs(sig.createdAt) > 2 * 60 * 1000) { doc.ref.delete().catch(function () {}); return; }
-        handleSignal(sig);
-        doc.ref.delete().catch(function () {});
+        if (handleSignal(sig) !== false) {
+          handledSignals[doc.id] = Date.now();
+          doc.ref.delete().catch(function () {});
+        }
       });
     };
     if (voiceSignalUnsub) voiceSignalUnsub();
     voiceSignalUnsub = voiceSignalRef().where("to", "==", me.id)
       .onSnapshot(onSignals, function () {});
-    voiceBackupPoll(onSignals);
+    voiceBackupPoll(onSignals, voiceRoom);
     connectVoicePeers();
     toast("🎙️ Voice connected");
     renderVoice();
   }).catch(function (e) {
-    window._micDeniedAt = Date.now();
+    window._micDeniedAt = Date.now(); window._restoreMicOn = undefined;
+    if (wasListenOnly && attempt === voiceAttempt && roomCode === voiceRoom) {
+      voiceStarting = false;
+      toast("🎧 Still listening only — mic blocked" + (e && e.name ? " (" + e.name + ")" : ""));
+      renderVoice(); return;
+    }
     // Listen-only mode: join voice without mic so others can still be heard
     if (attempt !== voiceAttempt || roomCode !== voiceRoom || botMode || spectating) {
       if (attempt === voiceAttempt) voiceStarting = false;
@@ -498,17 +535,19 @@ function startVoice(manual) {
     var onSignals2 = function (snap) {
       snap.forEach(function (doc) {
         if (Object.keys(handledSignals).length > 500) { var cutoff = Date.now() - 600000; Object.keys(handledSignals).forEach(function (k) { if (handledSignals[k] < cutoff) delete handledSignals[k]; }); }
+        if (roomCode !== voiceRoom) return;
         if (handledSignals[doc.id]) return;
-        handledSignals[doc.id] = Date.now();
         var sig2 = doc.data();
         if (serverNow() - tsMs(sig2.createdAt) > 2 * 60 * 1000) { doc.ref.delete().catch(function () {}); return; }
-        handleSignal(sig2);
-        doc.ref.delete().catch(function () {});
+        if (handleSignal(sig2) !== false) {
+          handledSignals[doc.id] = Date.now();
+          doc.ref.delete().catch(function () {});
+        }
       });
     };
     if (voiceSignalUnsub) voiceSignalUnsub();
     voiceSignalUnsub = voiceSignalRef().where("to", "==", me.id).onSnapshot(onSignals2, function () {});
-    voiceBackupPoll(onSignals2);
+    voiceBackupPoll(onSignals2, voiceRoom);
     connectVoicePeers();
     toast("🎧 Listening only — mic blocked" + (e && e.name ? " (" + e.name + ")" : "") + ". Tap Enable Mic, choose Allow in browser site settings, then retry");
     renderVoice();

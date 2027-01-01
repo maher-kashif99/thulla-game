@@ -86,12 +86,23 @@ function startDmListener() {
         var prev = dmThreads[tid];
         if (!first && t.lastFrom && t.lastFrom !== myId &&
             tsMs(t.lastAt) > tsMs(prev && prev.lastAt) &&
-            chatOpenId !== dmOtherId(t)) fresh.push(t);
+            (chatOpenId !== dmOtherId(t) || profileOpenId)) fresh.push(t);
         dmTrimIfOverCap(tid, t);
+      });
+      // Keep optimistic pending bubbles the server snapshot does not know
+      // yet, or an incoming message makes our sending bubble vanish/reappear.
+      Object.keys(dmThreads).forEach(function (tid) {
+        var pend = ((dmThreads[tid] || {}).messages || []).filter(function (m) { return m.pending; });
+        if (!pend.length) return;
+        if (!next[tid]) { next[tid] = dmThreads[tid]; return; }
+        var known = {};
+        (next[tid].messages || []).forEach(function (m) { known[m.from + "|" + m.at + "|" + m.text] = true; });
+        pend = pend.filter(function (m) { return !known[m.from + "|" + m.at + "|" + m.text]; });
+        if (pend.length) next[tid].messages = (next[tid].messages || []).concat(pend).slice(-DM_CAP);
       });
       dmThreads = next; first = false;
       renderDmBadge(); renderInbox();
-      if (chatOpenId) { renderDmThread(false); if (!document.hidden) markDmRead(chatOpenId); }
+      if (chatOpenId) { renderDmThread(false); if (!document.hidden && !profileOpenId) markDmRead(chatOpenId); }
       fresh.forEach(function (t) {
         var who = (t.participantNames || {})[t.lastFrom] || "A friend";
         if (document.hidden) {
@@ -101,7 +112,11 @@ function startDmListener() {
           soundNotify();
         }
       });
-    }, function () { /* offline/quota: DMs simply stay as last seen */ });
+    }, function () {
+      // Listener death must not be permanent: clear + restart with backoff.
+      if (dmListenerFor === myId) { dmUnsub = null; dmListenerFor = ""; }
+      setTimeout(function () { if (me.id === myId && sessionEpoch === epoch) startDmListener(); }, 5000);
+    });
   lobbyUnsubs.push(function () {
     if (dmListenerFor === myId && dmUnsub) { try { dmUnsub(); } catch (e) {} dmUnsub = null; dmListenerFor = ""; }
   });
@@ -174,13 +189,14 @@ function openProfile(pid) {
 function closeProfile() {
   profileOpenId = "";
   $("profile-overlay").classList.add("hidden");
+  if (chatOpenId && !document.hidden) markDmRead(chatOpenId);
 }
 function openChat(pid) {
   if (!pid || pid === me.id || isBotPlayerId(pid)) return;
   if (!requireLogin()) return;
   var p = profileData(pid);
   if (!p) { toast("Player profile not available"); return; }
-  chatOpenId = pid;
+  chatOpenId = pid; _dmRenderKey = "";
   closeProfile(); closeInbox();
   var status = p.online ? "🟢 Online" : "⚪ Offline — last seen " + lastSeenText(p.onlineAt);
   $("chat-who").innerHTML = "<b>" + esc(p.name) + "</b><span>" + esc(status) + "</span>";
@@ -192,7 +208,7 @@ function openChat(pid) {
   markDmRead(pid);
 }
 function closeChat() {
-  chatOpenId = "";
+  chatOpenId = ""; _dmRenderKey = "";
   $("chat-overlay").classList.add("hidden");
 }
 /* WhatsApp-style ticks with ZERO extra Firestore writes:
@@ -208,10 +224,16 @@ function dmTickHtml(m, thread) {
   return '<span class="dm-tick' + (read ? " read" : "") + '" title="' +
     (read ? "Read" : "Delivered") + '">✓✓</span>';
 }
+var _dmRenderKey = "";
 function renderDmThread(scroll) {
   var list = $("dm-list"); if (!list || !chatOpenId) return;
   var t = dmThreads[dmThreadId(me.id, chatOpenId)];
   var msgs = ((t && t.messages) || []).slice(-DM_CAP);
+  var _last = msgs[msgs.length - 1] || {};
+  var _key = chatOpenId + "|" + msgs.length + "|" + (_last.at || 0) + "|" + (_last.text || "") +
+    "|" + (_last.pending ? 1 : 0) + "|" + tsMs(((t || {}).readAt || {})[chatOpenId]);
+  if (!scroll && _key === _dmRenderKey) return; // no 500-bubble rebuild when unchanged
+  _dmRenderKey = _key;
   if (!msgs.length) {
     list.innerHTML = '<div class="empty">No messages yet. Say hello!</div>'; return;
   }
@@ -224,11 +246,16 @@ function renderDmThread(scroll) {
   }).join("");
   if (scroll || nearBottom) list.scrollTop = list.scrollHeight;
 }
+var _dmReadAt = {};
 function markDmRead(pid) {
   var id = dmThreadId(me.id, pid), t = dmThreads[id];
   if (!t || OFFLINE) return;
   if (!(tsMs(t.lastAt) > tsMs((t.readAt || {})[me.id]))) return;
-  var upd = {}; upd["readAt." + me.id] = serverNow();
+  if (Date.now() - (_dmReadAt[id] || 0) < 3000) return;
+  _dmReadAt[id] = Date.now();
+  var readAt = Math.max(serverNow(), tsMs(t.lastAt));
+  t.readAt = t.readAt || {}; t.readAt[me.id] = readAt; renderDmBadge();
+  var upd = {}; upd["readAt." + me.id] = readAt;
   dmRef(id).update(upd).catch(function () {});
 }
 function sendDm() {
@@ -240,34 +267,41 @@ function sendDm() {
   if (OFFLINE) { toast("Messages need internet"); return; }
   if (Date.now() - dmLastSentAt < 1000) { toast("Slow down — wait a second between messages"); return; }
   dmLastSentAt = Date.now();
+  var myId = me.id, myName = me.name, epoch = sessionEpoch;
   var other = profileData(pid) || { name: "Player" };
   var id = dmThreadId(me.id, pid), ref = dmRef(id);
-  var msg = { from: me.id, name: me.name, text: text, at: serverNow() };
+  var msg = { from: myId, name: myName, text: text, at: serverNow() };
   input.value = "";
   // Optimistic local echo; the snapshot replaces it with the saved copy.
-  var local = dmThreads[id] || { participants: [me.id, pid].sort(), messages: [] };
+  var _prevLast = dmThreads[id] ? { lastAt: dmThreads[id].lastAt, lastFrom: dmThreads[id].lastFrom, lastText: dmThreads[id].lastText } : null;
+  var local = dmThreads[id] || { participants: [myId, pid].sort(), messages: [] };
   var pendingMsg = { from: msg.from, name: msg.name, text: msg.text, at: msg.at, pending: true };
   local.messages = (local.messages || []).concat([pendingMsg]).slice(-DM_CAP);
-  local.lastAt = msg.at; local.lastFrom = me.id; local.lastText = text;
+  local.lastAt = msg.at; local.lastFrom = myId; local.lastText = text;
   dmThreads[id] = local; renderDmThread(true);
-  db.runTransaction(function (tx) {
+  window._dmSendQueue = (window._dmSendQueue || Promise.resolve()).then(function () {
+    if (epoch !== sessionEpoch || me.id !== myId) throw new Error("session-changed");
+    return db.runTransaction(function (tx) {
     return tx.get(ref).then(function (doc) {
       var cur = doc.exists ? doc.data() : {};
       var names = cur.participantNames || {};
-      names[me.id] = me.name; names[pid] = other.name || names[pid] || "Player";
-      var readAt = cur.readAt || {}; readAt[me.id] = msg.at;
+      names[myId] = myName; names[pid] = other.name || names[pid] || "Player";
+      var readAt = cur.readAt || {}; readAt[myId] = Math.max(tsMs(readAt[myId]), msg.at);
       // Retention cap: appending then keeping only the latest DM_CAP
       // deletes the oldest messages in the same write.
       var messages = (cur.messages || []).concat([msg]).slice(-DM_CAP);
       tx.set(ref, {
         type: "dm", status: "dm", private: true,
-        players: [{ id: me.id }, { id: pid }],
-        participants: [me.id, pid].sort(), participantNames: names,
-        messages: messages, lastText: text, lastFrom: me.id,
-        lastAt: msg.at, readAt: readAt,
+        players: [{ id: myId }, { id: pid }],
+        participants: [myId, pid].sort(), participantNames: names,
+        messages: messages,
+        lastText: msg.at >= tsMs(cur.lastAt) ? text : (cur.lastText || text),
+        lastFrom: msg.at >= tsMs(cur.lastAt) ? myId : (cur.lastFrom || myId),
+        lastAt: Math.max(msg.at, tsMs(cur.lastAt)), readAt: readAt,
         // Far-future updatedAt: old clients must never stale-delete DMs.
         updatedAt: msg.at + 10 * 365 * 24 * 60 * 60 * 1000
       }, { merge: true });
+    });
     });
   }).catch(function () {
     toast("Message not sent — check internet");
@@ -277,13 +311,18 @@ function sendDm() {
       cur.messages = (cur.messages || []).filter(function (m) {
         return !(m.pending && m.at === msg.at && m.text === text);
       });
-      renderDmThread(false); renderInbox();
+      var _tail = cur.messages[cur.messages.length - 1];
+      if (_tail) { cur.lastAt = _tail.at; cur.lastFrom = _tail.from; cur.lastText = _tail.text; }
+      else if (_prevLast) { cur.lastAt = _prevLast.lastAt; cur.lastFrom = _prevLast.lastFrom; cur.lastText = _prevLast.lastText; }
+      _dmRenderKey = ""; renderDmThread(false); renderInbox(); renderDmBadge();
     }
-    if (!input.value) input.value = text;
+    if (chatOpenId === pid && !input.value) input.value = text;
   });
 }
 function renderInbox() {
   var el = $("inbox-list"); if (!el) return;
+  var ov = $("inbox-overlay");
+  if (ov && ov.classList.contains("hidden")) return; // openInbox renders on open
   var threads = Object.keys(dmThreads).map(function (id) { return dmThreads[id]; })
     .filter(function (t) { return t && (t.messages || []).length; })
     .sort(function (a, b) { return tsMs(b.lastAt) - tsMs(a.lastAt); });
