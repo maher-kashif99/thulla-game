@@ -380,10 +380,20 @@ function reserveIgnoreUntil(toId) {
   if (until > now) saveReserveIgnore(toId, until);
   return until > now ? until : 0;
 }
+/* One presence session per page load. The same account can be open in
+   the app AND a Chrome tab: the closing tab's pagehide used to write
+   onlineAt 0 over the app session that was still sitting in a room,
+   and the 60s heartbeat dedupe below meant the app did not correct it
+   for up to a minute — longer than the 45s lobby-prune grace, so the
+   room creator was pruned as a "ghost", host transferred to the next
+   player, and auto-rejoin brought the creator back as guest #2
+   (room UR2XAE, v12.16). Session tag + watchdog + longer host grace
+   below close that hole. */
+var myPresenceSession = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
 function heartbeat() {
   if (!me.name) return;
   var payload = {
-    name: me.name, username: me.username,
+    name: me.name, username: me.username, session: myPresenceSession,
     onlineAt: (!OFFLINE && firebase.firestore.FieldValue) ? firebase.firestore.FieldValue.serverTimestamp() : serverNow(), room: (botMode || spectating || window._creatingRoom) ? "" : (roomCode || ""),
     voice: (voiceOn && roomCode && !botMode && !window._creatingRoom) ? roomCode : ""
   };
@@ -402,9 +412,23 @@ function heartbeat() {
 }
 setInterval(heartbeat, 20000); // checks often, writes at most 1/min unless state changed
 function resetHeartbeatSig() { window._hbSig = ""; window._hbAt = 0; window._hbPhoto = undefined; }
-function markOfflineNow() {
+function markOfflineNow(idOverride) {
   window._hbSig = ""; window._hbAt = 0; // bfcache return must re-heartbeat at once
-  if (me.name && !OFFLINE) db.collection("players").doc(me.id).set({ onlineAt: 0, room: "", voice: "" }, { merge: true }).catch(function () {});
+  var id = idOverride || me.id;
+  if (!id || OFFLINE || (!idOverride && !me.name)) return;
+  var ref = db.collection("players").doc(id);
+  /* Only the session that currently owns presence may mark it offline.
+     A stale tab/page (or the old page during an update redirect) must
+     not zero out a newer session that is alive in a room. If this
+     transaction is lost during unload, stale-presence pruning is the
+     fallback, exactly as before onlineAt 0 existed. */
+  db.runTransaction(function (tx) {
+    return tx.get(ref).then(function (doc) {
+      var cur = doc.exists ? doc.data() : null;
+      if (cur && cur.session && cur.session !== myPresenceSession) return;
+      tx.set(ref, { onlineAt: 0, room: "", voice: "" }, { merge: true });
+    });
+  }).catch(function () {});
 }
 window.addEventListener("beforeunload", markOfflineNow);
 window.addEventListener("pagehide", markOfflineNow);
@@ -779,8 +803,10 @@ function applyPlayers(snap) {
   });
   var now = serverNow();
   onlinePlayers = []; allPlayers = [];
+  var mineRaw = null;
   snap.forEach(function (d) {
     var p = d.data();
+    if (d.id === me.id) mineRaw = p;
     if (!p.name || !p.username) return; // demo/old users hidden
     var cappedAt = cappedOnlineAt(d.id, p.onlineAt, now);
     var online = isFreshOnline(cappedAt, now);
@@ -819,6 +845,22 @@ function applyPlayers(snap) {
     });
   }
   prevOnlineIds = nowOnline;
+  /* Presence watchdog: if another tab/session of this account (or a
+     late pagehide write) zeroed our presence or moved it out of the
+     room we are visibly sitting in, reclaim it at once instead of
+     waiting out the 60s heartbeat dedupe — that wait is what let the
+     lobby prune kick the room creator and transfer host (v12.16).
+     Only a visible session in a room reclaims, so a home tab never
+     fights the app session that is actually playing. */
+  if (mineRaw && me.name && !document.hidden &&
+      !(snap.metadata && snap.metadata.hasPendingWrites)) {
+    var expectedRoom = (botMode || spectating || window._creatingRoom) ? "" : (roomCode || "");
+    if ((!tsMs(mineRaw.onlineAt) || (expectedRoom && (mineRaw.room || "") !== expectedRoom)) &&
+        Date.now() - (window._hbWatchdogAt || 0) > 5000) {
+      window._hbWatchdogAt = Date.now();
+      resetHeartbeatSig(); heartbeat();
+    }
+  }
   renderOnline(); renderInviteList();
   if (screenVisible("lobby") || screenVisible("game")) renderVoice();
   if (roomCode && !botMode) connectVoicePeers();
@@ -1019,6 +1061,7 @@ setInterval(function(){ if (!document.hidden && me.name && (Date.now() - (window
 function refreshNow() {
   if (Date.now() - (window._refreshAt || 0) < 3000) return;
   window._refreshAt = Date.now();
+  resetHeartbeatSig(); // returning to the app must reclaim presence now, not after the 60s dedupe
   heartbeat();
   if (typeof startDmListener === "function") startDmListener();
   if (Date.now() - (window._playersLiveAt || 0) > 50000 || Date.now() - (window._roomsLiveAt || 0) > 50000) pollLobbyData();
@@ -1152,14 +1195,18 @@ function pruneStalePlayers(code, r) {
   if (!stale.length) return;
   var now = Date.now();
   if (_pruneAt[code] && now - _pruneAt[code] < 30000) return;
-  // Grace: only prune someone seen gone continuously for 45s, so a
-  // reload (pagehide writes onlineAt 0, heartbeat restores seconds
-  // later) or a lagging heartbeat is never kicked.
+  // Grace: only prune someone seen gone continuously, so a reload
+  // (pagehide writes onlineAt 0, heartbeat restores seconds later) or
+  // a lagging heartbeat is never kicked. The HOST gets 120s: presence
+  // can legitimately read offline for up to ~60s (heartbeat dedupe /
+  // another tab of the same account closing), and pruning the host
+  // transfers host away from the room creator (v12.16 UR2XAE bug).
+  // A truly gone ghost host still prunes, just 75s later.
   var ready = stale.filter(function (p) {
     if (p.id === me.id && code !== roomCode) return true;
     var k = code + ":" + p.id;
     if (!window._staleSeen[k]) { window._staleSeen[k] = now; return false; }
-    return now - window._staleSeen[k] >= 45000;
+    return now - window._staleSeen[k] >= (p.id === r.hostId ? 120000 : 60000);
   });
   if (!ready.length) return;
   _pruneAt[code] = now;
@@ -1179,7 +1226,10 @@ function pruneStalePlayers(code, r) {
       if (!kept.length) { tx.delete(ref); return; }
       var upd = { players: kept, updatedAt: serverNow() };
       if (!kept.some(function (p) { return p.id === cur.hostId; })) {
-        upd.hostId = kept[0].id; upd.hostName = kept[0].name;
+        // The room creator, if still here, takes host back before
+        // seat order does — creator is the natural host.
+        var nextHost = kept.find(function (p) { return p.id === cur.creatorId; }) || kept[0];
+        upd.hostId = nextHost.id; upd.hostName = nextHost.name;
       }
       tx.update(ref, upd);
     });

@@ -87,7 +87,7 @@ function createRoom() {
     // Placeholder only: invites/share/start/chat stay locked until the
     // transactional claim confirms this exact code on the server.
     roomCode = code;
-    room = { hostId: myId, hostName: myName, status: "lobby", private: isPrivate,
+    room = { hostId: myId, hostName: myName, creatorId: myId, creatorName: myName, status: "lobby", private: isPrivate,
       gameType: gameType, bluffDecks: 1,
       players: [{ id: myId, name: myName, username: myUsername, photo: myPhoto, joinedAt: serverNow() }],
       game: null, chat: [], createdAt: serverNow(), updatedAt: serverNow() };
@@ -104,7 +104,7 @@ function createRoom() {
       return tx.get(ref).then(function (doc) {
         if (doc.exists) throw new Error("code-taken");
         tx.set(ref, {
-          hostId: myId, hostName: myName, status: "lobby", private: isPrivate, gameType: gameType, bluffDecks: 1,
+          hostId: myId, hostName: myName, creatorId: myId, creatorName: myName, status: "lobby", private: isPrivate, gameType: gameType, bluffDecks: 1,
           players: [{ id: myId, name: myName, username: myUsername, photo: myPhoto, joinedAt: serverNow() }],
           game: null, createdAt: serverNow(), updatedAt: serverNow()
         });
@@ -411,7 +411,10 @@ function removePlayerFromRoom(code, pid, expectedVersion) {
       var players = (r.players || []).filter(function (p) { return p.id !== pid; });
       if (!players.length) { tx.delete(ref); return; }
       var upd = { players: players, updatedAt: serverNow() };
-      if (r.hostId === pid) { upd.hostId = players[0].id; upd.hostName = players[0].name; }
+      if (r.hostId === pid) {
+        var nextHost = players.find(function (p) { return p.id === r.creatorId; }) || players[0];
+        upd.hostId = nextHost.id; upd.hostName = nextHost.name;
+      }
       if (r.game && r.status === "playing") {
         var game = JSON.parse(JSON.stringify(r.game));
         E.removePlayer(game, pid);
@@ -480,6 +483,7 @@ function leaveRoom(removeMe) {
   var code = roomCode;
   if (removeMe && !spectating) recordLeaveStats(code, room);
   if (removeMe && code) leftRoomCode = code; // intentional: no lobby auto-rejoin
+  if (removeMe && window._hostSeatFor === code) window._hostSeatFor = null; // explicit leave gives up the host seat
   if (roomUnsub) { roomUnsub(); roomUnsub = null; }
   roomCode = null; room = null; invitedIds = {}; prevGameSnap = null;
   localStorage.removeItem("thulla-last-room");
@@ -666,6 +670,12 @@ function renderRoom() {
       }
     }
     renderInviteList(); renderJoinRequests(); connectVoicePeers();
+    // Remember that I held the host seat here (legacy rooms have no
+    // creatorId). Cleared when I am a member but no longer host, and
+    // on explicit leave; kept while pruned-out so auto-rejoin below
+    // can restore seat + host instead of returning as guest #last.
+    if ((room.players || []).some(function (p) { return p.id === me.id; }))
+      window._hostSeatFor = isHost() ? roomCode : null;
     if (!spectating && !botMode && roomCode && roomCode !== leftRoomCode && !(room.players || []).some(function (p) { return p.id === me.id; }) && !window._rejoining) {
       window._rejoining = true;
       var rc = roomCode;
@@ -678,8 +688,18 @@ function renderRoom() {
           var ps = r.players || [];
           if (ps.some(function (p) { return p.id === me.id; })) return;
           if (ps.length >= 8) return; // room cap also applies to auto-rejoin
-          ps.push({ id: me.id, name: me.name, username: me.username, photo: me.photo || "", joinedAt: serverNow() });
-          tx.update(ref, { players: ps, updatedAt: serverNow() });
+          var meEntry = { id: me.id, name: me.name, username: me.username, photo: me.photo || "", joinedAt: serverNow() };
+          var upd = { updatedAt: serverNow() };
+          /* Pruned while present (presence glitch): the creator / the
+             player who held the host seat gets seat #1 and host back,
+             instead of rejoining at the end as a guest while the
+             transfer-host keeps the room they created (v12.16). */
+          if (r.creatorId === me.id || window._hostSeatFor === rc) {
+            ps.unshift(meEntry);
+            upd.hostId = me.id; upd.hostName = me.name;
+          } else ps.push(meEntry);
+          upd.players = ps;
+          tx.update(ref, upd);
         });
       }).then(function () { pollRoom(); }).catch(function () {}).finally(function () { window._rejoining = false; });
     }
@@ -704,8 +724,11 @@ function maybeTransferFinishedHost() {
   var hostPresent = playerPresentInRoom({ id: room.hostId }, roomCode);
   if (hostPresent) { window._finishedHostGoneSince = 0; return; }
   // Definitive evidence (clean close onlineAt 0, or online in another
-  // room) transfers after 30s continuously gone, regardless of room
-  // activity. Mere heartbeat staleness keeps the slower thresholds.
+  // room) transfers after 120s continuously gone, regardless of room
+  // activity. 30s was shorter than a presence glitch (another tab of
+  // the host's account closing zeroes presence for up to ~60s), which
+  // stole host from a present creator in the lobby prune (v12.16).
+  // Mere heartbeat staleness keeps the slower thresholds.
   var hostPlayer = (room.players || []).find(function (p) { return p.id === room.hostId; }) || { id: room.hostId };
   var info = (window.playersDir || {})[room.hostId];
   var definitive = !!info && (!tsMs(info.onlineAt) ||
@@ -713,7 +736,7 @@ function maybeTransferFinishedHost() {
   var touchedAgo = roomAgeMs(roomCode, room.updatedAt || room.createdAt);
   if (definitive) {
     if (!window._finishedHostGoneSince) window._finishedHostGoneSince = Date.now();
-    if (Date.now() - window._finishedHostGoneSince < 30000) return;
+    if (Date.now() - window._finishedHostGoneSince < 120000) return;
   } else {
     window._finishedHostGoneSince = 0;
     if (!(touchedAgo > 60000)) return;
@@ -722,7 +745,9 @@ function maybeTransferFinishedHost() {
   }
   var present = (room.players || []).filter(function (p) { return playerPresentInRoom(p, roomCode); })
     .map(function (p) { return p.id; }).sort();
-  if (!present.length || present[0] !== me.id) return;
+  // Creator present? Host returns to the creator, not seat order.
+  var actor = present.indexOf(room.creatorId) !== -1 ? room.creatorId : present[0];
+  if (!present.length || actor !== me.id) return;
   if (Date.now() - (window._hostTransferAt || 0) < 30000) return;
   window._hostTransferAt = Date.now();
   var code = roomCode, oldHost = room.hostId, ref = db.collection("rooms").doc(code);

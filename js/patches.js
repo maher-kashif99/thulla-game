@@ -125,7 +125,7 @@
     lobbyUnsubs.forEach(function (u) { u(); }); lobbyUnsubs = [];
     oldLogout();
     if (sessionEpoch !== epochBefore && me.id !== id)
-      db.collection("players").doc(id).set({ onlineAt: 0, room: "", voice: "" }, { merge: true }).catch(function () {});
+      markOfflineNow(id); // session-guarded: never zero a newer session of this account
   };
 
   /* 10. Card size was saved but never restored */
