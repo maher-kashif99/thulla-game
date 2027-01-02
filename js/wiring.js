@@ -244,7 +244,7 @@ $("game-bluff").onclick = function () { window.selectedGameType = "bluff"; paint
 $("room-open").onclick = function () { window.selectedPrivate = false; paintCreateOptions(); };
 $("room-private").onclick = function () { window.selectedPrivate = true; paintCreateOptions(); };
 paintCreateOptions();
-$("create-room").onclick = createRoom;
+$("create-room").onclick = function () { if (window.primeMicFromGesture) primeMicFromGesture(); createRoom(); };
 document.querySelectorAll("[data-cardsize]").forEach(function (b) {
   b.onclick = function () {
     var size = b.getAttribute("data-cardsize");
@@ -304,7 +304,7 @@ $("mic-btn-lobby").onclick = toggleMic;
 $("mic-btn-game").onclick = toggleMic;
 $("speaker-btn-lobby").onclick = toggleSpeaker;
 $("speaker-btn-game").onclick = toggleSpeaker;
-$("join-room").onclick = function () { joinRoom($("join-code").value); };
+$("join-room").onclick = function () { if (window.primeMicFromGesture) primeMicFromGesture(); joinRoom($("join-code").value); };
 $("start-game").onclick = startGame;
 function setBluffDecks(n) {
   if (window._creatingRoom) { toast("Room is being created…"); return; }
@@ -326,7 +326,7 @@ $("menu-logout").onclick = function () {
   ["thulla-id","thulla-name","thulla-username","thulla-photo","thulla-last-room"]
     .forEach(function (k) { profileRemove(k); });
   me = { id: "p" + Math.random().toString(36).slice(2, 10), name: "", username: "", photo: "" };
-  pendingPhoto = ""; selectedCard = null; invitedIds = {}; requestedRooms = {}; requestCooldownUntil = {}; reservedIds = {}; joinRequests = [];
+  pendingPhoto = ""; selectedCard = null; invitedIds = {}; invitedUntil = {}; requestedRooms = {}; requestCooldownUntil = {}; reservedIds = {}; reservedUntil = {}; joinRequests = [];
   allPlayers = []; onlinePlayers = []; openRooms = []; liveGames = [];
   window.playersDir = {}; playersLoaded = false; lastOnlineKey = "";
   currentInvite = null; window._pendingInvites = {}; $("invite-pop").classList.add("hidden");
@@ -361,6 +361,7 @@ $("share-code").onclick = function () {
   else if (navigator.clipboard) { navigator.clipboard.writeText(text); toast("Invite copied — paste it to friends"); }
 };
 $("invite-accept").onclick = function () {
+  if (window.primeMicFromGesture) primeMicFromGesture();
   if (!currentInvite) return;
   var inv = currentInvite;
   if (serverNow() >= (inv.expiresAt || inv.createdAt + INVITE_TTL_MS)) {
@@ -393,7 +394,7 @@ $("invite-accept").onclick = function () {
       // Join failed (full/started/gone): do not pop the same invite
       // straight back up in a loop. Dismiss it locally; the sender
       // sees it expire.
-      if (typeof dismissInviteLocally === "function") dismissInviteLocally(inv.id, inv.expiresAt);
+      if (typeof dismissInviteLocally === "function") dismissInviteLocally(inv.id, inv.expiresAt, inv.token || "");
       if (window._pendingInvites) delete window._pendingInvites[inv.id];
     }
     showNextInvite();
@@ -433,7 +434,7 @@ $("invite-decline").onclick = function () {
     if (window._pendingInvites) delete window._pendingInvites[inv.id];
     // Local dismiss too: if the decline write fails, the listener must
     // not pop the same invite straight back up.
-    if (typeof dismissInviteLocally === "function") dismissInviteLocally(inv.id, inv.expiresAt);
+    if (typeof dismissInviteLocally === "function") dismissInviteLocally(inv.id, inv.expiresAt, inv.token || "");
     showNextInvite();
   }
 };
@@ -811,7 +812,7 @@ else if (me.username) {
           invPop.classList.add("hidden");
           if (typeof currentInvite !== "undefined" && currentInvite) {
             if (typeof window.dismissInviteLocally === "function")
-              window.dismissInviteLocally(currentInvite.id, currentInvite.expiresAt);
+              window.dismissInviteLocally(currentInvite.id, currentInvite.expiresAt, currentInvite.token || "");
             if (window._pendingInvites) delete window._pendingInvites[currentInvite.id];
             currentInvite = null;
           }

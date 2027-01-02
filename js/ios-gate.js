@@ -21,6 +21,7 @@
     if (typeof window.getMic !== "function") return;
     window.getMic() // synchronous call inside the gesture; promise settles later
       .then(function (stream) {
+        if (document.hidden) return; // late grant already stopped by getMic; do not prime in background
         window._micDeniedAt = 0; // a granted mic must not look denied to startVoice
         if (typeof resumeSfxAfterVoice === "function") resumeSfxAfterVoice();
         if (!roomCode || botMode || spectating) {

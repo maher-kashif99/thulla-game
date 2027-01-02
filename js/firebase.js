@@ -1697,7 +1697,7 @@ function renderRooms() {
       requestBtn + joinBtn + '</div>';
   }).join("");
   el.querySelectorAll("[data-join]").forEach(function (b) {
-    b.onclick = function () { joinRoom(b.getAttribute("data-join")); };
+    b.onclick = function () { if (window.primeMicFromGesture) primeMicFromGesture(); joinRoom(b.getAttribute("data-join")); };
   });
   el.querySelectorAll("[data-request]").forEach(function (b) {
     b.onclick = function () { sendJoinRequest(b.getAttribute("data-request"), b.getAttribute("data-host")); };

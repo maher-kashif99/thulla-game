@@ -610,6 +610,14 @@ function getMic(force) {
       throw e;
     })
     .then(function (stream) {
+      if (document.hidden) {
+        // Permission settled after the user switched away (e.g. to
+        // WhatsApp): a late grant must not hold the phone mic in the
+        // background. Stop it at once; foreground/manual tap re-acquires.
+        stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+        if (window._iosMicStream === stream) window._iosMicStream = null;
+        return stream;
+      }
       window._iosMicStream = stream;
       stream.getAudioTracks().forEach(function (t) {
         t.onended = function () { recoverMic(); };
@@ -625,6 +633,22 @@ function getMic(force) {
   return p;
 }
 window.getMic = getMic;
+/* iPad: room auto-start runs after async join/create, when Safari's
+   tap activation is gone. Capture/refresh the primed mic synchronously
+   inside the Create/Join/Accept tap itself, so the later auto-start
+   reuses a live stream instead of a blocked gesture-less request
+   (native PUBG/Instagram permission does not cover Safari per-site). */
+function primeMicFromGesture() {
+  if (!isIOSVoice() || document.hidden || botMode || spectating) return;
+  if (micStreamLive(localStream) || micStreamLive(window._iosMicStream)) return;
+  getMic().then(function (stream) {
+    if (document.hidden || voiceOn) return; // background handler already stopped it
+    stream.getAudioTracks().forEach(function (t) { t.enabled = false; });
+    window._iosMicStream = stream;
+    armPrimedMicExpiry(stream, 90000);
+  }).catch(function () { /* startVoice/manual Mic will surface the error */ });
+}
+window.primeMicFromGesture = primeMicFromGesture;
 function recoverMic() {
   if (micRecovering || !voiceOn || !roomCode || botMode || spectating) return;
   var tracks = localStream ? localStream.getAudioTracks() : [];
@@ -861,21 +885,36 @@ function stopVoice(hardStop) {
   renderVoice();
 }
 function toggleVoice() { if (voiceOn) { stopVoice(true); toast("Voice disconnected"); } else startVoice(); }
-/* Android background: mic must not stay live; resume rejoins voice. */
+/* Background (Android app, Chrome/Safari link, iPad): mic must not stay
+   live or primed, or WhatsApp/other apps cannot record. This used to be
+   wired only to Android onPause, and only when voiceOn — a web link in
+   the background and a primed gate mic at home kept holding the mic.
+   Resume rejoins voice; on iPad a blocked gesture-less restart lands
+   listen-only with the Enable Mic toast (tap is the gesture Safari wants). */
 window.thullaHasActiveSession = function () { return !!(botMode || spectating || roomCode); };
 window.thullaOnBackground = function () {
   if (voiceOn || voiceStarting) {
     window._voiceWasOn = true; window._restoreMicOn = micOn;
-    stopVoice(true); // background: mic must not stay live, primed or not
   }
+  if (voiceOn || voiceStarting || localStream || window._iosMicStream || micPromise)
+    stopVoice(true); // hard-stop live + primed mic, cancel pending request
 };
 window.thullaOnForeground = function () {
+  if (document.hidden) return;
   if (window._voiceWasOn) {
     window._voiceWasOn = false;
     if (roomCode && !botMode && !spectating && !voiceOn) startVoice();
     else window._restoreMicOn = undefined;
   }
 };
+if (!window._voiceBackgroundWired) {
+  window._voiceBackgroundWired = true;
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) window.thullaOnBackground();
+    else window.thullaOnForeground();
+  });
+  window.addEventListener("pagehide", function () { window.thullaOnBackground(); });
+}
 
 
 /* iPad foreground recovery: backgrounding can mute/end the mic track
