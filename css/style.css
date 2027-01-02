@@ -85,6 +85,7 @@
   body.card-size-s .pcard .center{font-size:28px} body.card-size-s .pcard .corner{font-size:15px}
   body.card-size-l .pcard .center{font-size:42px} body.card-size-l .pcard .corner{font-size:21px}
   .pcard.red { color:#c8102e; }
+  .pcard.legal { outline:3px solid #ffd54d; }
   .pcard.thulla { outline:3px solid #ff5252; }
   .hand-label { font-size:14px; margin:6px 2px; display:flex; justify-content:space-between; }
   .hand { display:flex; flex-wrap:wrap; gap:7px; justify-content:center;
@@ -115,7 +116,7 @@
   .pcard.back { background:#0a1633; color:#d4af37; border:3px solid #d4af37; outline:2px solid #0a1633; outline-offset:-7px;
     display:flex; flex-direction:column; align-items:center; justify-content:center; font-family:Georgia,serif; }
   .pcard.back .crown{line-height:1;display:flex} .pcard.back .crown svg{width:30px;height:26px}
-  .pcard.back .bname{font-size:11px;font-weight:800;letter-spacing:2px;border-bottom:1px solid #d4af37;padding-bottom:2px;margin-top:3px}
+  .pcard.back .bname{font-size:9px;font-weight:800;letter-spacing:1px;white-space:nowrap;max-width:100%;overflow:hidden;border-bottom:1px solid #d4af37;padding-bottom:2px;margin-top:3px}
   .trick .pcard { width:56px; height:80px; opacity:1; margin-left:auto; margin-right:auto; }
   .hand .pcard.selected { transform:translateY(-18px) scale(1.1);
     background:linear-gradient(160deg,#fffef9,#fffaf0);
