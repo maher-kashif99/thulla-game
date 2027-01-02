@@ -351,6 +351,7 @@ function cardHtml(card, extraClass) {
    offset, and serverNow() is then used for every cross-phone timestamp
    (invite expiry, voice signal age, presence, room freshness). */
 var _serverOffset = 0, _serverOffsetKnown = false, _serverNowFloor = 0, _lastNotedServerMs = 0;
+var _serverOffsetAt = 0; // local Date.now() when the offset was last calibrated
 function serverNow() {
   var now = Date.now() + _serverOffset;
   if (now < _serverNowFloor) return _serverNowFloor; // monotonic: never go backwards
@@ -366,13 +367,46 @@ function tsMs(v) {
 function noteServerTime(serverMs) {
   if (!serverMs || serverMs <= _lastNotedServerMs) return; // same heartbeat re-seen: do not re-pin clock to it
   var off = serverMs - Date.now();
-  if (Math.abs(off) > 24 * 3600 * 1000) return; // implausible: ignore
-  // An old client writing client-time onlineAt in the future must not
-  // poison this phone's clock (everyone offline, invites born expired).
-  if (off > 5 * 60 * 1000) return;
+  /* Accept a real clock skew in EITHER direction (iPad clock 10 min
+     ahead/behind): the old "off > +5min = poison" guard meant a clock
+     >5min BEHIND never calibrated at all, so its voice signals were
+     born 10min old and the other phone stale-deleted them (one-way
+     voice). Poisoning is instead prevented at the call sites, which
+     pass only THIS session's own serverTimestamp heartbeat (see
+     ownHeartbeatMs), never another session's client-written time.
+     The 15min bound still rejects a stale heartbeat from a previous
+     session (hours old) being mistaken for clock skew. */
+  if (Math.abs(off) > 15 * 60 * 1000) return;
   _serverOffset = off; _serverOffsetKnown = true; _lastNotedServerMs = serverMs;
+  _serverOffsetAt = Date.now();
+  /* Step-correct the monotonic floor too: serverNow() calls made
+     BEFORE calibration on a fast clock pinned the floor minutes in
+     the future, and the floor then froze serverNow() there for up
+     to the whole skew even after the offset was known — presence
+     read everyone offline, invites were born expired and incoming
+     voice signals were stale-deleted on that device. Monotonicity
+     only applies between calibrations, not across a correction. */
+  _serverNowFloor = Date.now() + off;
+}
+/* This session's own heartbeat stamp from our players doc. The
+   top-level onlineAt is overwritten by whichever session of the
+   account wrote last (app + Chrome tab), so calibrating from it
+   could import another device's clock; sessions[myPresenceSession]
+   is written only by this device, always as a serverTimestamp. */
+function ownHeartbeatMs(p) {
+  var sess = p && p.sessions && p.sessions[myPresenceSession];
+  return tsMs(sess && sess.onlineAt) || tsMs(p && p.onlineAt);
+}
+/* Voice must not start on an uncalibrated clock: if the offset is
+   unknown or stale (device clock may have been corrected since),
+   force one heartbeat write now so the server-stamped snapshot
+   recalibrates serverNow() while the mic is being acquired. */
+function ensureServerClock() {
+  if (_serverOffsetKnown && Date.now() - _serverOffsetAt < 45000) return;
+  resetHeartbeatSig(); heartbeat();
 }
 window.serverNow = serverNow;
+window.ensureServerClock = ensureServerClock;
 /* ---------- presence ---------- */
 var ONLINE_WINDOW_MS = 240000; // v12.25: background throttling made hosts read offline at 140s
 var RESERVE_IGNORE_MS = 10 * 60 * 1000;
@@ -1053,7 +1087,7 @@ function applyPlayers(snap) {
   playersLoaded = true;
   // Our own server-stamped heartbeat calibrates serverNow().
   if (isServerSnap(snap)) snap.forEach(function (d) {
-    if (d.id === me.id) noteServerTime(tsMs(d.data().onlineAt));
+    if (d.id === me.id) noteServerTime(ownHeartbeatMs(d.data()));
   });
   var now = serverNow();
   onlinePlayers = []; allPlayers = [];
@@ -1155,6 +1189,292 @@ function roomAgeMs(code, ts) {
   }
   return age;
 }
+/* ---------- one user, one active room (duplicate open rooms) ----------
+   A host could end up with two open lobby rooms at once (created one,
+   went home / closed the app without leaving, created another; or two
+   devices): createRoom only cleaned up the previous room of THIS
+   session, and the Open rooms list happily showed both. Three layers:
+   1. dedupeOpenRoomsByHost: the list shows one room per host — the
+      room the viewer is in, else host-present, else member-present,
+      else newest.
+   2. cleanupOwnDuplicateRooms (every rooms snapshot): stale duplicate
+      lobby/finished rooms hosted by me are closed safely — only my
+      membership is removed; a sole room is deleted, a room with
+      friends waiting continues under a transferred host. A duplicate
+      another session of my account is actively sitting in, and any
+      playing/live room, are never touched.
+   3. closePreviousOwnRoomsAfterCreate (createRoom success): creating
+      a room closes my previous own lobby/finished rooms (and ghost
+      guest memberships), so the new room is my only active room. */
+function myPresenceCodeMap() {
+  var map = {};
+  var eff = effectivePresence((window.playersDir || {})[me.id], me.id);
+  (eff.roomList || []).forEach(function (c) { if (c) map[c] = true; });
+  if (roomCode && !botMode && !spectating) map[roomCode] = true;
+  return map;
+}
+/* Presence for room-list purposes. playerPresentInRoom answers for me
+   only from THIS session's roomCode; a second device of my account
+   sitting in my duplicate room must also count as present there. */
+function roomPresenceFn() {
+  var mine = myPresenceCodeMap();
+  return function (pid, code) {
+    if (pid === me.id) return !!mine[code];
+    return playerPresentInRoom({ id: pid }, code);
+  };
+}
+function openRoomRank(r, presentFn, currentCode) {
+  var hostPresent = !!(r.hostId && presentFn(r.hostId, r.code));
+  var memberPresent = (r.playerIds || []).some(function (pid) {
+    return presentFn(pid, r.code);
+  });
+  return [r.code === currentCode ? 1 : 0, hostPresent ? 1 : 0,
+    memberPresent ? 1 : 0, Math.max(r.updatedAt || 0, r.createdAt || 0),
+    r.count || 0];
+}
+function openRoomOutranks(a, b, presentFn, currentCode) {
+  var ra = openRoomRank(a, presentFn, currentCode);
+  var rb = openRoomRank(b, presentFn, currentCode);
+  for (var i = 0; i < ra.length; i++) {
+    if (ra[i] !== rb[i]) return ra[i] > rb[i];
+  }
+  return String(a.code) > String(b.code); // deterministic tie-break
+}
+function dedupeOpenRoomsByHost(list, presentFn, currentCode) {
+  var keeperByHost = {};
+  list.forEach(function (r) {
+    var key = r.hostId ? "host:" + r.hostId : "code:" + r.code;
+    var cur = keeperByHost[key];
+    if (!cur || openRoomOutranks(r, cur, presentFn, currentCode))
+      keeperByHost[key] = r;
+  });
+  return list.filter(function (r) {
+    var key = r.hostId ? "host:" + r.hostId : "code:" + r.code;
+    return keeperByHost[key] === r;
+  });
+}
+/* Which of MY duplicate host rooms may be auto-closed from a snapshot.
+   docs: [{id, data}]. opts: {myId, activeCode, hostPresentCodes,
+   memberPresentFn(code, pid), ageFn(code, ts), graceMs}.
+   Returns {codes, deferred} — deferred means a candidate is only
+   waiting out the grace window, so the caller should retry shortly. */
+function ownDuplicateRoomCandidates(docs, opts) {
+  var pool = [], closable = [];
+  docs.forEach(function (d) {
+    var r = d.data || {};
+    if (r.type === "dm" || r.hostId !== opts.myId) return;
+    if (r.status !== "lobby" && r.status !== "finished" &&
+        r.status !== "playing") return;
+    var entry = { code: d.id, data: r };
+    pool.push(entry);
+    if (r.status !== "playing") closable.push(entry);
+  });
+  function hostPresent(code) { return !!opts.hostPresentCodes[code]; }
+  function othersPresent(entry) {
+    return (entry.data.players || []).some(function (p) {
+      return p.id !== opts.myId && opts.memberPresentFn(entry.code, p.id);
+    });
+  }
+  var candidates = [];
+  if (opts.activeCode) {
+    /* I am active in a room (mine or a friend's): every other lobby/
+       finished room I host is a duplicate. Friends waiting in it are
+       protected by host transfer on close; a duplicate another
+       session of my account is sitting in is left alone. */
+    candidates = closable.filter(function (e) {
+      return e.code !== opts.activeCode && !hostPresent(e.code);
+    });
+  } else if (closable.length) {
+    /* At home / bots / spectating: keep one room — a playing room if
+       I have one (never closable), else the best lobby/finished room
+       (host-present, then friends waiting, then newest). Only
+       duplicates with nobody in them at all are stale enough to
+       auto-close; a duplicate with friends waiting stays until I
+       enter the keeper, when the activeCode branch closes it. */
+    var playing = pool.filter(function (e) { return e.data.status === "playing"; });
+    var keeper = null;
+    if (!playing.length) {
+      var presentFn = function (pid, code) {
+        return pid === opts.myId ? hostPresent(code)
+          : opts.memberPresentFn(code, pid);
+      };
+      closable.forEach(function (e) {
+        var pseudo = { code: e.code, hostId: e.data.hostId,
+          playerIds: (e.data.players || []).map(function (p) { return p.id; }),
+          createdAt: tsMs(e.data.createdAt),
+          updatedAt: tsMs(e.data.updatedAt || e.data.createdAt),
+          count: (e.data.players || []).length };
+        if (!keeper || openRoomOutranks(pseudo, keeper.pseudo, presentFn, null))
+          keeper = { entry: e, pseudo: pseudo };
+      });
+    }
+    candidates = closable.filter(function (e) {
+      if (keeper && e === keeper.entry) return false;
+      return !hostPresent(e.code) && !othersPresent(e);
+    });
+  }
+  var codes = [], deferred = false;
+  candidates.forEach(function (e) {
+    /* Grace on creation time: a duplicate created seconds ago may be
+       another session whose presence heartbeat has not landed yet —
+       closing it would kick that session out of its brand-new room. */
+    var age = opts.ageFn(e.code, e.data.createdAt || e.data.updatedAt);
+    if (age < opts.graceMs) { deferred = true; return; }
+    codes.push(e.code);
+  });
+  return { codes: codes, deferred: deferred };
+}
+/* Previous own lobby/finished rooms to close after a successful
+   create. Only rooms created before this create attempt started: two
+   devices creating at the same moment must not delete each other's
+   brand-new room (the snapshot dedupe + stale cleanup resolve that
+   pair instead). Playing rooms are never closed here. */
+function createCloseRoomCandidates(docs, myId, createdCode, prevCode, claimStartMs) {
+  var codes = [];
+  docs.forEach(function (d) {
+    var r = d.data || {};
+    if (r.type === "dm" || r.hostId !== myId) return;
+    if (r.status !== "lobby" && r.status !== "finished") return;
+    if (d.id === createdCode || d.id === prevCode) return;
+    var created = tsMs(r.createdAt);
+    if (created > claimStartMs) return;
+    if (created === claimStartMs && String(d.id) > String(createdCode)) return;
+    codes.push(d.id);
+  });
+  return codes;
+}
+/* Ghost guest memberships to drop after a successful create: lobby/
+   finished rooms I am a member of but do not host, that no session of
+   my account is present in, and that I did not join seconds ago
+   (presence of another session may not have landed yet). */
+function createCloseGuestRoomCandidates(docs, myId, createdCode, prevCode, myPresentCodes, nowMs) {
+  var codes = [];
+  docs.forEach(function (d) {
+    var r = d.data || {};
+    if (r.type === "dm" || r.hostId === myId) return;
+    if (r.status !== "lobby" && r.status !== "finished") return;
+    if (d.id === createdCode || d.id === prevCode) return;
+    if (myPresentCodes[d.id]) return;
+    var mine = (r.players || []).filter(function (p) { return p.id === myId; })[0];
+    if (!mine) return;
+    var joined = tsMs(mine.joinedAt);
+    if (joined && nowMs - joined < 20000 && nowMs - joined > -20000) return;
+    codes.push(d.id);
+  });
+  return codes;
+}
+var _dupRoomCloseAt = {};
+/* Close one duplicate lobby/finished room safely: remove ONLY my
+   membership in a transaction that rechecks the room is still
+   lobby/finished (a room that started playing meanwhile, or that I
+   re-entered, is never touched). Sole member -> room deleted; friends
+   remaining -> host transfers to a present player / creator / next
+   player, exactly like an explicit leave, so nobody waiting is
+   kicked. My pending invites/reservations to a room that died or
+   that I hosted are expired; guest invites to a continuing room stay
+   valid. Throttled per room unless forced (explicit create). */
+function closeOwnLobbyRoom(code, myId, force) {
+  if (!code || !myId || OFFLINE) return Promise.resolve(false);
+  var now = Date.now();
+  if (!force && _dupRoomCloseAt[code] && now - _dupRoomCloseAt[code] < 30000)
+    return Promise.resolve(false);
+  _dupRoomCloseAt[code] = now;
+  var ref = db.collection("rooms").doc(code);
+  var result = null;
+  return db.runTransaction(function (tx) {
+    return tx.get(ref).then(function (doc) {
+      if (!doc.exists) return;
+      var r = doc.data();
+      if (r.type === "dm") return;
+      if (r.status !== "lobby" && r.status !== "finished") return;
+      if (code === roomCode) return; // I am in / watching it now
+      if (window._creatingRoom === code) return;
+      var players = r.players || [];
+      if (!players.some(function (p) { return p.id === myId; })) return;
+      var wasHost = r.hostId === myId;
+      var kept = players.filter(function (p) { return p.id !== myId; });
+      if (!kept.length) {
+        tx.delete(ref);
+        result = { deleted: true, wasHost: wasHost };
+        return;
+      }
+      var upd = { players: kept, updatedAt: serverNow() };
+      if (wasHost) {
+        var keptPresent = kept.filter(function (p) {
+          return playerPresentInRoom(p, code);
+        });
+        var nextHost = keptPresent.find(function (p) { return p.id === r.creatorId; }) ||
+          keptPresent[0] ||
+          kept.find(function (p) { return p.id === r.creatorId; }) || kept[0];
+        upd.hostId = nextHost.id; upd.hostName = nextHost.name;
+      }
+      tx.update(ref, upd);
+      result = { deleted: false, wasHost: wasHost };
+    });
+  }).then(function () {
+    if (!result) return false;
+    if (result.deleted || result.wasHost) expireMyPendingInvites(code);
+    try {
+      if (roomCode !== code &&
+          localStorage.getItem("thulla-last-room") === code)
+        localStorage.removeItem("thulla-last-room");
+    } catch (e) {}
+    return true;
+  }).catch(function () { return false; });
+}
+function cleanupOwnDuplicateRooms(docs) {
+  // playersLoaded: before the presence snapshot lands, another
+  // session sitting in the duplicate reads as absent — never close
+  // a room on unknown presence.
+  if (!me.id || OFFLINE || !playersLoaded || busy.create || busy.join ||
+      window._creatingRoom || window._createPrev) return;
+  var res = ownDuplicateRoomCandidates(docs, {
+    myId: me.id,
+    activeCode: (!botMode && !spectating && roomCode) ? roomCode : null,
+    hostPresentCodes: myPresenceCodeMap(),
+    memberPresentFn: function (code, pid) {
+      return playerPresentInRoom({ id: pid }, code);
+    },
+    ageFn: roomAgeMs,
+    graceMs: 15000
+  });
+  res.codes.forEach(function (code) { closeOwnLobbyRoom(code, me.id, false); });
+  if (res.deferred && !window._dupCleanupTimer) {
+    window._dupCleanupTimer = setTimeout(function () {
+      window._dupCleanupTimer = null;
+      if (!_lastRoomsDocs) return;
+      _roomsRenderSig = "";
+      processRoomsSnapshot({ forEach: function (fn) {
+        _lastRoomsDocs.forEach(function (d) {
+          fn({ id: d.id, data: function () { return d.data; } });
+        });
+      } });
+    }, 16000);
+  }
+}
+/* After a successful create the new room is my only active room:
+   close previous own lobby/finished rooms (server query by hostId —
+   the snapshot may not have the ghost duplicate, or may be stale) and
+   drop ghost guest memberships from the snapshot. The previous room
+   of this session is excluded: cleanupCreatePrev already handled it
+   (including a playing room the user confirmed leaving). Fire and
+   forget: a cleanup failure never fails the create; the snapshot
+   cleanup retries. */
+function closePreviousOwnRoomsAfterCreate(myId, createdCode, prevCode, claimStartMs) {
+  if (!myId || OFFLINE) return;
+  try {
+    db.collection("rooms").where("hostId", "==", myId)
+      .get({ source: "server" }).then(function (snap) {
+        var docs = [];
+        snap.forEach(function (d) { docs.push({ id: d.id, data: d.data() }); });
+        createCloseRoomCandidates(docs, myId, createdCode, prevCode, claimStartMs)
+          .forEach(function (code) { closeOwnLobbyRoom(code, myId, true); });
+      }).catch(function () {});
+  } catch (e) {}
+  if (playersLoaded) createCloseGuestRoomCandidates(_lastRoomsDocs || [], myId,
+    createdCode, prevCode, myPresenceCodeMap(), serverNow())
+    .forEach(function (code) { closeOwnLobbyRoom(code, myId, true); });
+}
 function processRoomsSnapshot(snap) {
   var docs = [];
   snap.forEach(function (d) { docs.push({ id: d.id, data: d.data() }); });
@@ -1182,6 +1502,10 @@ function processRoomsSnapshot(snap) {
         names: (r.players || []).map(function (p) { return p.name; }).join(", ") });
     }
   });
+  // One room per host in the list: a duplicate ghost lobby of the
+  // same host must not show twice (present room wins, else newest).
+  nextOpen = dedupeOpenRoomsByHost(nextOpen, roomPresenceFn(),
+    (!botMode && !spectating) ? roomCode : null);
   // Chat/emoji/move writes in any room re-deliver this snapshot; only
   // repaint the lists when what they show actually changed.
   var sig = nextOpen.map(function (r) {
@@ -1194,6 +1518,10 @@ function processRoomsSnapshot(snap) {
     r._joinable = mine || hostPresentForJoin(r.hostId, r.code, r);
   });
   openRooms = nextOpen; liveGames = nextLive;
+  // Close my own stale duplicate host rooms even when the deduped
+  // list did not change (a ghost duplicate appearing does not change
+  // the sig, so this must run before the sig early-return below).
+  cleanupOwnDuplicateRooms(docs);
   if (sig === _roomsRenderSig) return;
   _roomsRenderSig = sig;
   renderRooms(); renderLiveGames();
@@ -1220,14 +1548,48 @@ function reprocessRooms() {
     var joinable = mine || hostPresentForJoin(r.hostId, r.code, r);
     return joinable !== !!r._joinable;
   });
+  var _presenceFn = roomPresenceFn();
+  var _currentCode = (!botMode && !spectating) ? roomCode : null;
   var hiddenReturned = (_lastRoomsDocs || []).some(function (d) {
     var r = d.data;
     if (!r || r.private || (r.status !== "lobby" && r.status !== "finished")) return false;
     if ((r.players || []).length >= 8) return false;
     if (openRooms.some(function (x) { return x.code === d.id; })) return false;
+    /* A duplicate suppressed by the one-room-per-host dedupe is not
+       "returned" just because someone is present in it — that would
+       reprocess on every presence tick. It only forces a rebuild
+       when it now outranks the shown keeper (host moved into it). */
+    var keeper = r.hostId ? openRooms.filter(function (x) {
+      return x.hostId === r.hostId;
+    })[0] : null;
+    if (keeper) {
+      var pseudo = { code: d.id, hostId: r.hostId,
+        playerIds: (r.players || []).map(function (p) { return p.id; }),
+        createdAt: tsMs(r.createdAt), updatedAt: tsMs(r.updatedAt || r.createdAt),
+        count: (r.players || []).length };
+      return openRoomOutranks(pseudo, keeper, _presenceFn, _currentCode);
+    }
     return (r.players || []).some(function (p) { return playerPresentInRoom(p, d.id); });
   });
-  if (!anyStale && !presenceChanged && !hiddenReturned) return;
+  // My own duplicate host room became closable (grace passed, other
+  // session left it, I entered another room): rebuild so the snapshot
+  // cleanup closes it without waiting for a rooms write.
+  var ownDuplicate = false;
+  if (me.id && !OFFLINE && playersLoaded && !busy.create && !busy.join &&
+      !window._creatingRoom && !window._createPrev) {
+    var dupRes = ownDuplicateRoomCandidates(_lastRoomsDocs || [], {
+      myId: me.id,
+      activeCode: _currentCode,
+      hostPresentCodes: myPresenceCodeMap(),
+      memberPresentFn: function (code, pid) {
+        return playerPresentInRoom({ id: pid }, code);
+      },
+      ageFn: roomAgeMs,
+      graceMs: 15000
+    });
+    ownDuplicate = dupRes.codes.length > 0;
+  }
+  if (!anyStale && !presenceChanged && !hiddenReturned && !ownDuplicate) return;
   _roomsRenderSig = ""; // force repaint with the new presence state
   processRoomsSnapshot({ forEach: function (fn) {
     _lastRoomsDocs.forEach(function (d) { fn({ id: d.id, data: function () { return d.data; } }); });

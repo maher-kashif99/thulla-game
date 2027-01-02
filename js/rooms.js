@@ -81,6 +81,10 @@ function createRoom() {
   stopVoice();
   $("create-room").disabled = true;
   invitedIds = {}; invitedUntil = {};
+  // Rooms I hosted before this attempt are previous duplicates to
+  // close on success; a room another device creates during this
+  // attempt is newer and must not be closed by me (mutual delete).
+  var claimStartMs = serverNow();
   var token = (window._createToken = (window._createToken || 0) + 1);
   window._busyCreateToken = token; // owner of busy.create (v12.25)
   prev.token = token;
@@ -141,6 +145,13 @@ function createRoom() {
       cleanupCreatePrev(prev, createdCode);
       roomCode = createdCode;
       window._roomCreatedAt = Date.now(); enterRoom(); heartbeat();
+      // One user, one active room: close my previous own lobby/
+      // finished rooms (ghost duplicates from an earlier session or
+      // device) and ghost guest memberships. Playing/live rooms and
+      // the just-created room are never touched; friends waiting in
+      // a closed duplicate keep the room under a transferred host.
+      if (typeof closePreviousOwnRoomsAfterCreate === "function")
+        closePreviousOwnRoomsAfterCreate(myId, createdCode, prev.code, claimStartMs);
       if (typeof showNextInvite === "function") showNextInvite();
     })
     .catch(function (e) {

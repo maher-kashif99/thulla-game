@@ -66,14 +66,32 @@ function sigData(obj) {
   try { return JSON.stringify(obj && obj.toJSON ? obj.toJSON() : obj); }
   catch (e) { return JSON.stringify(obj); }
 }
+/* A signal is stale only when it is far older than any plausible
+   clock skew: new signals carry a Firestore serverTimestamp, but an
+   older client (or one whose offset had not calibrated yet) stamps
+   its skewed client estimate, so a phone 10min behind sent offers/
+   answers/ICE that looked 10min old and were deleted here — that
+   direction of voice never connected while the reverse worked.
+   15min covers +/-10min skew plus the original 2min freshness;
+   replayed leftovers are still contained by seq/sid dedupe, the
+   bye tombstone and the answer-state guards in handleSignalInner.
+   A pending serverTimestamp reads as null: that is brand new. */
+function voiceSignalStale(sig) {
+  var created = tsMs(sig && sig.createdAt);
+  return !!created && serverNow() - created > 15 * 60 * 1000;
+}
 function sendSignal(to, type, data) {
   if (!roomCode || botMode || spectating) return;
   // Capture the room: a retry must never land in the NEXT room after a
   // switch. seq+sid order signals from this session even when bye and the
   // reoffer after it share the same createdAt millisecond.
   var code = roomCode;
+  // Server-stamped, not serverNow(): the sender's clock skew (or an
+  // offset not yet calibrated when voice starts) must never make its
+  // own offer/answer/ICE look stale to the receiving phone.
   var payload = { from: me.id, to: to, type: type, data: data,
-    createdAt: serverNow(), seq: ++_sigSeq, sid: _sigSession };
+    createdAt: (typeof serverTimestampOrNow === "function" ? serverTimestampOrNow() : serverNow()),
+    seq: ++_sigSeq, sid: _sigSession };
   var attempt = 0;
   (function trySend() {
     var ref;
@@ -92,7 +110,8 @@ function sendSignal(to, type, data) {
       // A stale offer/ICE for a room/voice session we already left is
       // useless; a bye still matters so peers clean up at once.
       if (type !== "bye" && (roomCode !== code || !voiceOn)) return;
-      payload.createdAt = serverNow(); // retry must not look 2-min stale
+      // Retry must not look stale: refresh the server stamp.
+      payload.createdAt = (typeof serverTimestampOrNow === "function" ? serverTimestampOrNow() : serverNow());
       setTimeout(trySend, [500, 1500, 4000][attempt - 1]);
     });
   })();
@@ -500,7 +519,12 @@ function handleSignalInner(sig) {
     // A retried bye from before a newer reoffer/offer must not kill the
     // rebuilt peer (seq orders same-session signals exactly).
     if (sigSeq && seen && seen.sid === sigSid && sigSeq < seen.seq) return true;
-    voiceByeAt[pid] = Math.max(voiceByeAt[pid] || 0, tsMs(sig.createdAt) || serverNow());
+    // Cap the tombstone at our serverNow(): a future-dated bye (sender
+    // clock ahead / uncalibrated) otherwise sat minutes in the future
+    // and every later real-time signal from that peer read as
+    // "before the bye" and was dropped (no-seq clients especially).
+    voiceByeAt[pid] = Math.max(voiceByeAt[pid] || 0,
+      Math.min(tsMs(sig.createdAt) || serverNow(), serverNow()));
     if (sigSeq) voiceByeSeq[pid] = { sid: sigSid, seq: sigSeq };
     if (sigSeq) voiceSeenSeq[pid] = { sid: sigSid, seq: Math.max(sigSeq, seen && seen.sid === sigSid ? seen.seq : 0) };
     delete earlyIce[pid];
@@ -512,7 +536,10 @@ function handleSignalInner(sig) {
   // it (listen-only upgrade), leaving voice dead until a slow retry.
   var byeSeq = voiceByeSeq[pid];
   if (sigSeq && byeSeq && byeSeq.sid === sigSid && sigSeq < byeSeq.seq) return true;
-  if (!sigSeq && tsMs(sig.createdAt) && tsMs(sig.createdAt) < (voiceByeAt[pid] || 0)) return true;
+  // Clamp at read time too: a tombstone stored while our own clock
+  // estimate was still skewed must not outlive the correction.
+  if (!sigSeq && tsMs(sig.createdAt) &&
+      tsMs(sig.createdAt) < Math.min(voiceByeAt[pid] || 0, serverNow())) return true;
   // Duplicate delivery of an already-handled signal (same session,
   // seq <= seen) must not re-apply an old offer/answer to a working peer.
   if (sigSeq && seen && seen.sid === sigSid && sigSeq <= seen.seq) return true;
@@ -722,6 +749,10 @@ function startVoice(manual) {
   var _gate = document.getElementById("sound-gate");
   if (_gate && !_gate.classList.contains("hidden") && !window._iosAudioUnlocked) return; // gate tap starts voice
   var wasListenOnly = voiceOn && !localStream; // keep hearing until mic is acquired
+  // Calibrate the server clock before any signaling/presence reads:
+  // forces a heartbeat whose server-stamped snapshot fixes serverNow()
+  // while the mic is acquired (no-op when recently calibrated).
+  if (typeof ensureServerClock === "function") ensureServerClock();
   var voiceRoom = roomCode;
   var attempt = ++voiceAttempt;
   voiceStarting = true;
@@ -780,7 +811,7 @@ function startVoice(manual) {
         if (handledSignals[doc.id]) return;
         var sig = doc.data();
         // Old offers/ICE left in the room replayed on rejoin and broke peers.
-        if (serverNow() - tsMs(sig.createdAt) > 2 * 60 * 1000) { doc.ref.delete().catch(function () {}); return; }
+        if (voiceSignalStale(sig)) { doc.ref.delete().catch(function () {}); return; }
         if (handleSignal(sig) !== false) {
           handledSignals[doc.id] = Date.now();
           doc.ref.delete().catch(function () {});
@@ -823,7 +854,7 @@ function startVoice(manual) {
         if (roomCode !== voiceRoom) return;
         if (handledSignals[doc.id]) return;
         var sig2 = doc.data();
-        if (serverNow() - tsMs(sig2.createdAt) > 2 * 60 * 1000) { doc.ref.delete().catch(function () {}); return; }
+        if (voiceSignalStale(sig2)) { doc.ref.delete().catch(function () {}); return; }
         if (handleSignal(sig2) !== false) {
           handledSignals[doc.id] = Date.now();
           doc.ref.delete().catch(function () {});
