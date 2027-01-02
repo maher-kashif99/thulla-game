@@ -38,6 +38,7 @@ function restoreCreatePrev(prev) {
     roomCode = prev.code; room = prev.room; prevGameSnap = null;
     renderRoom();
     if (typeof scheduleBots === "function") scheduleBots();
+    if (typeof showNextInvite === "function") showNextInvite();
     return;
   }
   botMode = false; spectating = !!prev.spectating;
@@ -49,6 +50,7 @@ function restoreCreatePrev(prev) {
       watchGame(prev.code);
     } else enterRoom();
     heartbeat();
+    if (typeof showNextInvite === "function") showNextInvite();
     return;
   }
   roomCode = null; room = null; show("home"); heartbeat();
@@ -202,10 +204,19 @@ function joinRoom(code, opts) {
        rechecks host presence on the server, so no serial pre-read of
        the host document is needed here. */
     var alreadyMember = pp.some(function (x) { return x.id === myId; });
-    var permitted = alreadyMember || pr.hostId === myId ||
-      !!(opts && (opts.viaInvite || opts.viaRequest));
+    // A private-room invite only permits direct join when the HOST sent
+    // it; a guest's invite must not bypass the host's private room.
+    var invitePermitted = !!(opts && opts.viaInvite &&
+      (!pr.private || opts.inviteFromId === pr.hostId));
+    var permitted = alreadyMember || pr.hostId === myId || invitePermitted ||
+      !!(opts && opts.viaRequest);
     requestHostId = pr.hostId;
-    if (!permitted && (pr.private || !hostPresentForJoin(pr.hostId, code, pr))) {
+    // Share-link race: on page load playersDir may not be loaded yet, so
+    // hostPresentForJoin reads the host as away and an OPEN room join
+    // became a request. When presence is unknown, let the transaction's
+    // server-side presence recheck decide instead of pre-gating.
+    var presenceUnknown = !playersLoaded && !pr.private;
+    if (!permitted && !presenceUnknown && (pr.private || !hostPresentForJoin(pr.hostId, code, pr))) {
       sendJoinRequest(code, pr.hostId, pr.private
         ? (hostIsOffline(pr.hostId) ? "This is a private room and the host is offline." : "This is a private room.")
         : hostIsOffline(pr.hostId) ? "The host is offline." : "The host is not in the room right now.");
@@ -237,7 +248,8 @@ function joinRoom(code, opts) {
         // Recompute permission from the transaction's own copy. The pre-read
         // may have cached "already a member" or an old hostId; trusting it
         // here could bypass the private-room / host-present gate.
-        var txPermitted = !!(opts && (opts.viaInvite || opts.viaRequest));
+        var txPermitted = !!(opts && (opts.viaRequest ||
+          (opts.viaInvite && (!r.private || opts.inviteFromId === r.hostId))));
         if (!txPermitted && r.hostId !== myId && r.private) throw requestRequired(); // became private meanwhile
         // Finished room: new friend joins for the next game; host Play Again
         // deals them in (playAgain reads r.players). Only a live game blocks.
@@ -300,7 +312,11 @@ function joinRoom(code, opts) {
         leaveRoom(true);
         window._suppressInvitePop = false;
       }
-      roomCode = code; enterRoom(); heartbeat();
+      roomCode = code;
+      if (typeof closeChat === "function") closeChat();
+      if (typeof closeProfile === "function") closeProfile();
+      if (typeof closeInbox === "function") closeInbox();
+      enterRoom(); heartbeat();
       if (typeof showNextInvite === "function") showNextInvite();
       return true;
     });
@@ -351,6 +367,7 @@ function enterRoom() {
       else missingTimer = null; // chain ended: a later deletion must re-arm verify
     });
   }
+  if (typeof listenRoomJoinRequests === "function") listenRoomJoinRequests(enteredCode);
   if (!botMode && !spectating) setTimeout(function () { if (!voiceOn && roomCode === enteredCode && !botMode && !spectating) startVoice(); }, 600);
   prevGameSnap = null;
   window._roomLiveAt = 0;
@@ -474,6 +491,7 @@ function recordLeaveStats(code, roomObj) {
   syncProfileToCloud(); renderStats();
 }
 function leaveRoom(removeMe) {
+  if (typeof stopRoomJoinRequests === "function") stopRoomJoinRequests();
   if (removeMe && roomCode && typeof expireMyPendingInvites === "function") expireMyPendingInvites(roomCode);
   if (window._creatingRoom) {
     window._createToken = (window._createToken || 0) + 1;
@@ -574,7 +592,8 @@ function sendChat(where) {
   var text = input.value.trim().slice(0, 200);
   if (!text) return;
   input.value = "";
-  var msg = { from: me.id, name: me.name, text: text, at: serverNow() };
+  var msg = { from: me.id, name: me.name, text: text, at: serverNow(),
+    mid: "m" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) };
   if (botMode) {
     room.chat = (room.chat || []).concat([msg]).slice(-30);
     renderChat();
@@ -597,11 +616,43 @@ function sendChat(where) {
     return withTimeout(db.runTransaction(function (tx) {
     return tx.get(ref).then(function (doc) {
       if (!doc.exists) throw new Error("room-missing");
-      var chat = ((doc.data() || {}).chat || []).concat([msg]).slice(-30);
+      var existing = (doc.data() || {}).chat || [];
+      // Idempotent by client message id: a transaction retry/timeout
+      // landing late must never duplicate the same message.
+      if (existing.some(function (m) { return m.mid && m.mid === msg.mid; })) return;
+      var chat = existing.concat([msg]).slice(-30);
       tx.update(ref, { chat: chat, updatedAt: serverNow() });
     });
     }), 15000, "chat-send-timeout");
   }).catch(function (err) {
+    // Timeout is ambiguous: the write may still land. Keep the pending
+    // bubble and verify by message id instead of telling the user to
+    // resend (which created duplicates when the first copy landed).
+    if (err && err.message === "chat-send-timeout") {
+      toast("Message sending… checking");
+      var tries = 0;
+      (function verifyChat() {
+        ref.get({ source: "server" }).then(function (doc) {
+          var chat = doc.exists ? ((doc.data() || {}).chat || []) : [];
+          if (chat.some(function (m) { return m.mid === msg.mid; })) {
+            if (room && roomCode === _chatRoomCode) {
+              room.chat = chat.slice(-30); lastChatKey = ""; renderChat();
+            }
+            return;
+          }
+          if (++tries < 6) { setTimeout(verifyChat, 4000); return; }
+          if (room && roomCode === _chatRoomCode) {
+            room.chat = (room.chat || []).filter(function (m) { return m.mid !== msg.mid; });
+            lastChatKey = ""; renderChat();
+          }
+          toast("Message not sent — check internet");
+          if (roomCode === _chatRoomCode && !input.value) input.value = text;
+        }).catch(function () {
+          if (++tries < 6) setTimeout(verifyChat, 4000);
+        });
+      })();
+      return;
+    }
     if (room && roomCode === _chatRoomCode) {
       room.chat = (room.chat || []).filter(function (m) {
         return !(m.pending && m.at === msg.at && m.text === text);

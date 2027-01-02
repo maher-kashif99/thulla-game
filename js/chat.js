@@ -359,13 +359,14 @@ function sendDm() {
   var myId = me.id, myName = me.name, epoch = sessionEpoch;
   var other = profileData(pid) || { name: "Player" };
   var id = dmThreadId(me.id, pid), ref = dmRef(id);
-  var msg = { from: myId, name: myName, text: text, at: serverNow() };
+  var msg = { from: myId, name: myName, text: text, at: serverNow(),
+    mid: "m" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8) };
   input.value = "";
   if (dmDraftOwner === myId) delete dmDrafts[pid];
   // Optimistic local echo; the snapshot replaces it with the saved copy.
   var _prevLast = dmThreads[id] ? { lastAt: dmThreads[id].lastAt, lastFrom: dmThreads[id].lastFrom, lastText: dmThreads[id].lastText } : null;
   var local = dmThreads[id] || { participants: [myId, pid].sort(), messages: [] };
-  var pendingMsg = { from: msg.from, name: msg.name, text: msg.text, at: msg.at, pending: true };
+  var pendingMsg = { from: msg.from, name: msg.name, text: msg.text, at: msg.at, mid: msg.mid, pending: true };
   local.messages = (local.messages || []).concat([pendingMsg]).slice(-DM_CAP);
   local.lastAt = msg.at; local.lastFrom = myId; local.lastText = text;
   dmThreads[id] = local; renderDmThread(true);
@@ -382,7 +383,10 @@ function sendDm() {
       var readAt = cur.readAt || {}; readAt[myId] = Math.max(tsMs(readAt[myId]), msg.at);
       // Retention cap: appending then keeping only the latest DM_CAP
       // deletes the oldest messages in the same write.
-      var messages = (cur.messages || []).concat([msg]).slice(-DM_CAP);
+      var existingMsgs = cur.messages || [];
+      var messages = existingMsgs.some(function (m) { return m.mid && m.mid === msg.mid; })
+        ? existingMsgs.slice(-DM_CAP)
+        : existingMsgs.concat([msg]).slice(-DM_CAP);
       tx.set(ref, {
         type: "dm", status: "dm", private: true,
         players: [{ id: myId }, { id: pid }],
@@ -405,7 +409,40 @@ function sendDm() {
       if (m.pending && m.at === msg.at && m.text === text) { delete m.pending; changed = true; }
     });
     if (changed) { _dmRenderKey = ""; renderDmThread(false); renderInbox(); }
-  }).catch(function () {
+  }).catch(function (err) {
+    // Timeout is ambiguous (write may land late): keep the pending
+    // bubble and verify by message id; only roll back + restore the
+    // text when the server copy really never arrived. Resending on a
+    // false "not sent" created duplicate DMs.
+    if (err && err.message === "dm-send-timeout") {
+      toast("Message sending… checking");
+      var tries = 0;
+      (function verifyDm() {
+        ref.get({ source: "server" }).then(function (doc) {
+          var msgs = doc.exists ? ((doc.data() || {}).messages || []) : [];
+          if (msgs.some(function (m) { return m.mid === msg.mid; })) {
+            var cur3 = dmThreads[id];
+            if (cur3) (cur3.messages || []).forEach(function (m) {
+              if (m.mid === msg.mid) delete m.pending;
+            });
+            _dmRenderKey = ""; renderDmThread(false); renderInbox();
+            return;
+          }
+          if (++tries < 6) { setTimeout(verifyDm, 4000); return; }
+          var cur4 = dmThreads[id];
+          if (cur4) {
+            cur4.messages = (cur4.messages || []).filter(function (m) { return m.mid !== msg.mid; });
+            _dmRenderKey = ""; renderDmThread(false); renderInbox(); renderDmBadge();
+          }
+          toast("Message not sent — check internet");
+          if (chatOpenId === pid && !input.value) input.value = text;
+          else if (chatOpenId !== pid && dmDraftOwner === myId && !dmDrafts[pid]) dmDrafts[pid] = text;
+        }).catch(function () {
+          if (++tries < 6) setTimeout(verifyDm, 4000);
+        });
+      })();
+      return;
+    }
     toast("Message not sent — check internet");
     // Roll back the optimistic bubble so a failed message never looks sent.
     var cur = dmThreads[id];

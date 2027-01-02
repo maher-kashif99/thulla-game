@@ -513,6 +513,9 @@ function handleSignalInner(sig) {
   var byeSeq = voiceByeSeq[pid];
   if (sigSeq && byeSeq && byeSeq.sid === sigSid && sigSeq < byeSeq.seq) return true;
   if (!sigSeq && tsMs(sig.createdAt) && tsMs(sig.createdAt) < (voiceByeAt[pid] || 0)) return true;
+  // Duplicate delivery of an already-handled signal (same session,
+  // seq <= seen) must not re-apply an old offer/answer to a working peer.
+  if (sigSeq && seen && seen.sid === sigSid && sigSeq <= seen.seq) return true;
   if (sigSeq && (!seen || seen.sid !== sigSid || sigSeq > seen.seq))
     voiceSeenSeq[pid] = { sid: sigSid, seq: sigSeq };
   if (room && !(room.players || []).some(function (p) { return p.id === pid; })) return false; // join race: keep doc, retry via poll
@@ -556,6 +559,9 @@ function handleSignalInner(sig) {
         rebuildVoicePeer(pid);
       });
   } else if (sig.type === "answer") {
+    // Stale/duplicate answer on an already-stable (connected) peer:
+    // applying it throws and the catch rebuilt a WORKING connection.
+    if (entry.pc.signalingState !== "have-local-offer") return true;
     entry.pc.setRemoteDescription(new RTCSessionDescription(JSON.parse(sig.data)))
       .then(function () {
         entry.remoteSet = true;
@@ -871,3 +877,23 @@ window.thullaOnForeground = function () {
   }
 };
 
+
+/* iPad foreground recovery: backgrounding can mute/end the mic track
+   and pause remote audio; on return, recover automatically instead of
+   staying one-way until the user taps Retry Mic. */
+if (!window._voiceForegroundWired) {
+  window._voiceForegroundWired = true;
+  var voiceForeground = function () {
+    if (document.hidden || !voiceOn || !roomCode || botMode || spectating) return;
+    Object.keys(voicePeers).forEach(function (pid) {
+      var a = voicePeers[pid] && voicePeers[pid].audio;
+      if (a && a.paused && a.srcObject) a.play().catch(function () {});
+    });
+    if (localStream && !micStreamLive(localStream)) recoverMic();
+    else if (!localStream && micOn) startVoice();
+    connectVoicePeers(); renderVoice();
+  };
+  document.addEventListener("visibilitychange", voiceForeground);
+  window.addEventListener("pageshow", voiceForeground);
+  window.addEventListener("focus", voiceForeground);
+}

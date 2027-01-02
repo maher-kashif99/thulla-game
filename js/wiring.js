@@ -351,6 +351,9 @@ $("copy-code").onclick = function () {
 };
 $("share-code").onclick = function () {
   if (!roomCode || window._creatingRoom) { toast("Room is being created…"); return; }
+  if (room && room.private && room.hostId !== me.id) {
+    toast("Only the host can share this private room"); return;
+  }
   var text = "Join my Thulla game! Open https://maher-kashif99.github.io/thulla-game/?room=" +
     roomCode + " or enter room code: " + roomCode;
   if (navigator.share) navigator.share({ title: "Thulla Game", text: text }).catch(function () {});
@@ -367,6 +370,10 @@ $("invite-accept").onclick = function () {
   }
   $("invite-pop").classList.add("hidden");
   currentInvite = null;
+  // Accepting must not leave DM/profile/inbox overlays over the room.
+  if (typeof closeChat === "function") closeChat();
+  if (typeof closeProfile === "function") closeProfile();
+  if (typeof closeInbox === "function") closeInbox();
   var done = function (ok) {
     if (ok) {
       db.collection("invites").doc(inv.id).update({ status: "accepted" }).catch(function () {});
@@ -393,7 +400,7 @@ $("invite-accept").onclick = function () {
   } else {
     // joinRoom validates the target first and only then leaves the
     // current room: a full/started/deleted target must not strand us.
-    joinRoom(inv.roomCode, { skipConfirm: true, viaInvite: true }).then(done);
+    joinRoom(inv.roomCode, { skipConfirm: true, viaInvite: true, inviteFromId: inv.fromId }).then(done);
   }
 };
 $("invite-decline").onclick = function () {
@@ -420,6 +427,9 @@ $("invite-decline").onclick = function () {
       db.collection("invites").doc(inv.id).update({ status: "declined" }).catch(function () {});
     }
     if (window._pendingInvites) delete window._pendingInvites[inv.id];
+    // Local dismiss too: if the decline write fails, the listener must
+    // not pop the same invite straight back up.
+    if (typeof dismissInviteLocally === "function") dismissInviteLocally(inv.id, inv.expiresAt);
     showNextInvite();
   }
 };
