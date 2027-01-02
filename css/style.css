@@ -263,3 +263,52 @@ body { min-height: 100dvh; }
   .voice-bar { padding-left: calc(54px + env(safe-area-inset-left, 0px)); }
   #update-banner { left: calc(64px + env(safe-area-inset-left, 0px)); font-size: 14px; }
 }
+
+/* ---- v12.24 card spacing: diamonds/spades looked congested/overlapping
+   on mobile (their glyphs are visually wider/taller than hearts/clubs).
+   Give every card breathing room and scale ♦/♠ glyphs down a step. ---- */
+.pcard .center { inset:20px 16px; font-size:31px; }
+.pcard .corner { left:7px; top:6px; font-size:17px; min-width:16px; line-height:.92; }
+.pcard .corner small { font-size:10px; margin-top:1px; }
+.pcard .corner.br { right:7px; bottom:6px; }
+.pcard .corner.r10 { font-size:14px; letter-spacing:-1.2px; }
+.pcard.suit-d .center, .pcard.suit-s .center { font-size:27px; }
+.pcard.suit-d .corner small, .pcard.suit-s .corner small { font-size:9px; }
+.pcard.suit-d .corner, .pcard.suit-s .corner { top:7px; }
+.pcard.suit-d .corner.br, .pcard.suit-s .corner.br { bottom:7px; }
+body.card-size-s .pcard .center { font-size:25px; }
+body.card-size-s .pcard.suit-d .center, body.card-size-s .pcard.suit-s .center { font-size:22px; }
+body.card-size-l .pcard .center { font-size:38px; }
+body.card-size-l .pcard.suit-d .center, body.card-size-l .pcard.suit-s .center { font-size:34px; }
+.hand { gap:8px; }
+@media (max-width: 480px) {
+  .hand { gap:6px; }
+  .hand .pcard, .trick .pcard { width:50px; height:70px; }
+  body.card-size-l .hand .pcard { width:58px; height:82px; }
+  .pcard .center { inset:18px 13px; font-size:25px; }
+  .pcard.suit-d .center, .pcard.suit-s .center { font-size:22px; }
+  .pcard .corner { left:6px; top:5px; font-size:15px; min-width:14px; }
+  .pcard .corner small { font-size:9px; }
+  .pcard.suit-d .corner small, .pcard.suit-s .corner small { font-size:8px; }
+  .pcard .corner.br { right:6px; bottom:5px; }
+  .pcard.suit-d .corner, .pcard.suit-s .corner { top:6px; }
+  .pcard.suit-d .corner.br, .pcard.suit-s .corner.br { bottom:6px; }
+  .pcard .corner.r10 { font-size:12.5px; }
+  .trick .slot { flex-basis:58px; width:58px; }
+}
+
+/* ---- v12.27 card spacing: ♠/♥/♣ centre glyphs are much wider than ♦,
+   so at equal font-size they crowded/overlapped the corner marks on
+   mobile while ♦ looked clean. Scale s/h/c centre + corner suits down
+   to match ♦'s visual width and give the centre box more inset. ---- */
+.pcard .center { inset:22px 18px; }
+.pcard.suit-s .center, .pcard.suit-h .center, .pcard.suit-c .center { font-size:24px; }
+.pcard.suit-s .corner small, .pcard.suit-h .corner small, .pcard.suit-c .corner small { font-size:9px; }
+body.card-size-s .pcard.suit-s .center, body.card-size-s .pcard.suit-h .center, body.card-size-s .pcard.suit-c .center { font-size:20px; }
+body.card-size-l .pcard.suit-s .center, body.card-size-l .pcard.suit-h .center, body.card-size-l .pcard.suit-c .center { font-size:30px; }
+@media (max-width: 480px) {
+  .pcard .center { inset:20px 15px; }
+  .pcard.suit-s .center, .pcard.suit-h .center, .pcard.suit-c .center { font-size:20px; }
+  .pcard.suit-s .corner small, .pcard.suit-h .corner small, .pcard.suit-c .corner small { font-size:8px; }
+  body.card-size-l .pcard.suit-s .center, body.card-size-l .pcard.suit-h .center, body.card-size-l .pcard.suit-c .center { font-size:24px; }
+}
