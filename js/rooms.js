@@ -80,8 +80,9 @@ function createRoom() {
   if (roomUnsub) { roomUnsub(); roomUnsub = null; }
   stopVoice();
   $("create-room").disabled = true;
-  invitedIds = {};
+  invitedIds = {}; invitedUntil = {};
   var token = (window._createToken = (window._createToken || 0) + 1);
+  window._busyCreateToken = token; // owner of busy.create (v12.25)
   prev.token = token;
   var tries = 0;
   function showSkeleton(code) {
@@ -160,7 +161,13 @@ function createRoom() {
       restoreCreatePrev(prev);
     })
     .finally(function () {
-      if (window._createToken === token) { busy.create = false; $("create-room").disabled = false; }
+      // Owner-token check, NOT _createToken: a create timeout bumps
+      // _createToken, so the old guard never matched and busy.create
+      // stayed true forever — join/create/start/watch all stuck on
+      // "Please wait…" until reload (v12.25).
+      if (window._busyCreateToken === token) {
+        window._busyCreateToken = null; busy.create = false; $("create-room").disabled = false;
+      }
     });
 }
 function joinRoom(code, opts) {
@@ -262,36 +269,17 @@ function joinRoom(code, opts) {
           tx.update(ref, { players: players, updatedAt: serverNow() });
         }
         if (txPermitted || r.hostId === myId) { addMe(); return; }
-        // Server recheck: host present in THIS room at join time (any
-        // session of their account), or any member present = live room.
-        // Presence used to be one flapping room field, so a host in the
-        // lobby read as away and code joins became unaccepted requests.
-        var memberIds = players.map(function (p) { return p.id; });
-        return Promise.all(memberIds.map(function (pid) {
-          return tx.get(db.collection("players").doc(pid)).then(function (d) {
-            return { id: pid, data: d.exists ? d.data() : null };
-          });
-        })).then(function (docs) {
-          var hostDoc = docs.find(function (d) { return d.id === r.hostId; });
-          var h = hostDoc ? hostDoc.data : null;
-          var hostEff = h ? effectivePresence(h, r.hostId) : null;
-          var hostFresh = !!(hostEff && hostEff.online);
-          var present = docs.some(function (d) {
-            if (!d.data) return false;
-            var eff = effectivePresence(d.data, d.id);
-            return eff.online && eff.roomList.indexOf(code) !== -1;
-          });
-          if (!present && hostFresh && !hostEff.roomList.length) {
-            // Seconds-old room: host heartbeat room field may not have
-            // landed yet. A host in a DIFFERENT room never passes.
-            var hostJoined = 0;
-            players.forEach(function (p) { if (p.id === r.hostId) hostJoined = tsMs(p.joinedAt); });
-            var newest = Math.max(tsMs(r.createdAt), hostJoined);
-            present = newest > 0 && Math.abs(serverNow() - newest) < 20000;
-          }
-          if (!present) throw requestRequired();
-          addMe();
-        });
+        /* Presence gate recheck WITHOUT reading member player docs
+           (v12.25): the old transaction read every member's player
+           doc, and Firestore retries a transaction when ANY read doc
+           changes — with 4-6 members heartbeating/voice-writing, the
+           third join retried until the 15s timeout and the late
+           success was then undone. Transaction now touches only the
+           room doc; presence/activity evidence comes from
+           hostPresentForJoin (playersDir + room-activity) on the
+           transaction's fresh room copy. */
+        if (!hostPresentForJoin(r.hostId, code, r)) throw requestRequired();
+        addMe();
       });
     });
     var joinTimedOut = false;
@@ -537,7 +525,7 @@ function leaveRoom(removeMe) {
   if (removeMe && code) leftRoomCode = code; // intentional: no lobby auto-rejoin
   if (removeMe && window._hostSeatFor === code) window._hostSeatFor = null; // explicit leave gives up the host seat
   if (roomUnsub) { roomUnsub(); roomUnsub = null; }
-  roomCode = null; room = null; invitedIds = {}; prevGameSnap = null;
+  roomCode = null; room = null; invitedIds = {}; invitedUntil = {}; prevGameSnap = null;
   localStorage.removeItem("thulla-last-room");
   if (removeMe && code) {
     // Leave = removed from the game, cards discarded, NO bot plays for

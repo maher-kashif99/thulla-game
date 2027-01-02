@@ -8,6 +8,13 @@
   window.playersDir = window.playersDir || {};
   var sig = "", oldApply = applyPlayers;
   applyPlayers = function (snap) {
+    // Calibrate server clock BEFORE building playersDir (v12.25):
+    // dir was built with an uncalibrated clock, so a phone clock a
+    // few minutes ahead read every host offline until the next
+    // heartbeat snapshot up to a minute later.
+    if (isServerSnap(snap)) snap.forEach(function (d) {
+      if (d.id === me.id) noteServerTime(tsMs(d.data().onlineAt));
+    });
     var dir = {}, parts = [];
     snap.forEach(function (d) {
       var p = d.data();
@@ -21,7 +28,7 @@
         roomList: fresh ? eff.roomList : [],
         voice: fresh ? eff.voice : ""
       });
-      parts.push([d.id, p.name, p.username || "", fresh ? 1 : 0, dir[d.id].room, dir[d.id].voice,
+      parts.push([d.id, p.name, p.username || "", fresh ? 1 : 0, dir[d.id].room, (dir[d.id].roomList || []).join("/"), dir[d.id].voice,
         JSON.stringify(p.reserveIgnoreUntil || {}), JSON.stringify(p.reserveIgnoredBy || {}),
         (p.photo || "").length, (p.photo || "").slice(-24), p.equipped || ""].join());
     });
