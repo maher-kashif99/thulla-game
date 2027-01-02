@@ -159,7 +159,9 @@ function createRoom() {
         ? "Room creation timed out. Check internet." : "Could not create room. Check internet.");
       restoreCreatePrev(prev);
     })
-    .finally(function () { busy.create = false; $("create-room").disabled = false; });
+    .finally(function () {
+      if (window._createToken === token) { busy.create = false; $("create-room").disabled = false; }
+    });
 }
 function joinRoom(code, opts) {
   if (!requireLogin()) return Promise.resolve(false);
@@ -307,11 +309,12 @@ function joinRoom(code, opts) {
         removePlayerFromRoom(code, myId, null); // stale session: undo membership
         return false;
       }
-      if (hadPrev) {
+      if (hadPrev || botMode || spectating || (roomCode && roomCode !== code)) {
         window._suppressInvitePop = true;
         leaveRoom(true);
         window._suppressInvitePop = false;
       }
+      botMode = false; spectating = false;
       roomCode = code;
       if (typeof closeChat === "function") closeChat();
       if (typeof closeProfile === "function") closeProfile();
@@ -321,6 +324,7 @@ function joinRoom(code, opts) {
       return true;
     });
   }).catch(function (e) {
+      if (epoch !== sessionEpoch || me.id !== myId) return false;
       if (e && e.message === "request-required") {
         sendJoinRequest(code, e.hostId || requestHostId, "The host is not in the room right now.");
         return false;
@@ -363,8 +367,9 @@ function enterRoom() {
       toast("Room closed"); leaveRoom(false);
     }).catch(function () {
       if (roomCode !== enteredCode) return;
-      if (++missingChecks < 5) missingTimer = setTimeout(verifyRoomGone, 2000);
-      else missingTimer = null; // chain ended: a later deletion must re-arm verify
+      // Keep retrying with backoff: stopping here stranded the user on a
+      // dead room screen with no later snapshot to re-arm verification.
+      missingTimer = setTimeout(verifyRoomGone, Math.min(15000, 2000 * Math.max(1, missingChecks)));
     });
   }
   if (typeof listenRoomJoinRequests === "function") listenRoomJoinRequests(enteredCode);
@@ -452,7 +457,12 @@ function removePlayerFromRoom(code, pid, expectedVersion) {
       if (!players.length) { tx.delete(ref); return; }
       var upd = { players: players, updatedAt: serverNow() };
       if (r.hostId === pid) {
-        var nextHost = players.find(function (p) { return p.id === r.creatorId; }) || players[0];
+        var presentPlayers = players.filter(function (p) {
+          return typeof playerPresentInRoom === "function" && playerPresentInRoom(p, code);
+        });
+        var nextHost = presentPlayers.find(function (p) { return p.id === r.creatorId; }) ||
+          presentPlayers[0] ||
+          players.find(function (p) { return p.id === r.creatorId; }) || players[0];
         upd.hostId = nextHost.id; upd.hostName = nextHost.name;
       }
       if (r.game && r.status === "playing") {
@@ -496,6 +506,7 @@ function leaveRoom(removeMe) {
   if (window._creatingRoom) {
     window._createToken = (window._createToken || 0) + 1;
     window._creatingRoom = null; setRoomCreatingSkeleton(false);
+    busy.create = false; var _cb = $("create-room"); if (_cb) _cb.disabled = false;
     // Abandoning the skeleton lobby also abandons the room/bot game
     // creation was deferred from: drop that membership now so it does
     // not linger as a ghost.
@@ -812,6 +823,10 @@ function renderRoom() {
    deterministic present player runs the transaction; rechecked inside. */
 function maybeTransferFinishedHost() {
   if (!room || room.status !== "finished" || !roomCode || botMode || spectating) return;
+  var _goneKey = roomCode + ":" + room.hostId;
+  if (window._finishedHostGoneKey !== _goneKey) {
+    window._finishedHostGoneKey = _goneKey; window._finishedHostGoneSince = 0;
+  }
   if (isHost()) { window._finishedHostGoneSince = 0; return; }
   var hostPresent = playerPresentInRoom({ id: room.hostId }, roomCode);
   if (hostPresent) { window._finishedHostGoneSince = 0; return; }
@@ -856,7 +871,7 @@ function maybeTransferFinishedHost() {
 }
 function startGame() {
   if (window._creatingRoom) { toast("Room is being created…"); return; }
-  if (spectating || !isHost() || busy.start) return; busy.start = true;
+  if (spectating || !isHost() || busy.start || busy.join || busy.create) { if (busy.join || busy.create) toast("Please wait…"); return; } busy.start = true;
   $("start-game").disabled = true;
   prevGameSnap = null;
   var code = roomCode, ref = db.collection("rooms").doc(code);
@@ -891,7 +906,7 @@ function startGame() {
 }
 function playAgain() {
   if (botMode) { startBotGame(); return; }
-  if (spectating || !isHost() || busy.playAgain) return;
+  if (spectating || !isHost() || busy.playAgain || busy.join || busy.create) { if (busy.join || busy.create) toast("Please wait…"); return; }
   if (!room || room.status !== "finished") return;
   if (room.players.length < 2) { toast("At least 2 players are needed to play again"); return; }
   busy.playAgain = true;

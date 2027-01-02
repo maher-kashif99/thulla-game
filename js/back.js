@@ -4,6 +4,10 @@ window.thullaBack = function () {
   // Bug 38: the sound gate has only an Allow button; consuming back
   // trapped the user in the app with no way out. Let back exit.
   if (gate && !gate.classList.contains("hidden")) return false;
+  var _overlayOpen = ["profile-overlay","chat-overlay","inbox-overlay","invite-pop","howto-overlay"].some(function(id){var e=document.getElementById(id);return e&&!e.classList.contains("hidden");}) ||
+    !!document.getElementById("bot-options-overlay");
+  if (_overlayOpen) { window._backLeaveArmed = false; window._backLeaveArmedFor = null;
+    if (window._backLeaveTimer) { clearTimeout(window._backLeaveTimer); window._backLeaveTimer = null; } }
   var prof = document.getElementById("profile-overlay");
   if (prof && !prof.classList.contains("hidden")) { if (typeof closeProfile === "function") closeProfile(); else prof.classList.add("hidden"); return true; }
   var chat = document.getElementById("chat-overlay");

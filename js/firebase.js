@@ -608,7 +608,11 @@ function listenLobbyData() {
     processRoomsSnapshot(snap);
   }, function () { pollLobbyData(); scheduleLobbyRestart(); }));
   lobbyUnsubs.push(db.collection("joinRequests").where("toHostId", "==", me.id).where("status", "==", "pending").onSnapshot(function (snap) {
-    joinRequests = [];
+    var _keepRoomReqs = joinRequests.filter(function (r) {
+      return roomCode && r.roomCode === roomCode && r.toHostId !== me.id &&
+        serverNow() - tsMs(r.createdAt) < JOIN_REQ_TTL_MS;
+    });
+    joinRequests = _keepRoomReqs.slice();
     var pruned = 0;
     snap.forEach(function (d) {
       var r = d.data(); r.id = d.id;
@@ -616,7 +620,12 @@ function listenLobbyData() {
       if (r.status !== "pending") return;
       if (age >= JOIN_REQ_TTL_MS + 30000) { if (pruned < 20 && pruneOldDoc("joinRequests", d.id)) pruned++; return; }
       if (age < JOIN_REQ_TTL_MS) {
-        joinRequests.push(r);
+        if (!joinRequests.some(function (x) { return x.id === r.id; })) joinRequests.push(r);
+        if (roomCode !== r.roomCode) {
+          window._reqToasted = window._reqToasted || {};
+          if (!window._reqToasted[r.id]) { window._reqToasted[r.id] = true;
+            toast("📩 " + r.fromName + " wants to join your room " + r.roomCode + " — open the room to accept"); }
+        }
         // Re-render exactly at expiry so an ignored request never stays
         // on the host screen waiting for the next snapshot.
         setTimeout(renderJoinRequests, Math.max(250, JOIN_REQ_TTL_MS - age + 250));
@@ -709,7 +718,7 @@ function listenLobbyData() {
         // reloading cannot bypass the 60s wait.
         window._handledJoinReq[handledKey] = true;
         requestedRooms[r.roomCode] = false;
-        var declineLeft = JOIN_REQ_DECLINE_COOLDOWN_MS - Math.max(0, age - JOIN_REQ_TTL_MS);
+        var declineLeft = r.declinedAt ? JOIN_REQ_DECLINE_COOLDOWN_MS - Math.max(0, serverNow() - tsMs(r.declinedAt)) : JOIN_REQ_DECLINE_COOLDOWN_MS - Math.max(0, age - JOIN_REQ_TTL_MS);
         if (mine) startRequestCooldown(r.roomCode, JOIN_REQ_DECLINE_COOLDOWN_MS);
         else if (declineLeft > 0 && requestCooldownLeftMs(r.roomCode) < declineLeft)
           startRequestCooldown(r.roomCode, declineLeft);
@@ -1114,7 +1123,14 @@ function reprocessRooms() {
     var joinable = mine || hostPresentForJoin(r.hostId, r.code, r);
     return joinable !== !!r._joinable;
   });
-  if (!anyStale && !presenceChanged) return;
+  var hiddenReturned = (_lastRoomsDocs || []).some(function (d) {
+    var r = d.data;
+    if (!r || r.private || (r.status !== "lobby" && r.status !== "finished")) return false;
+    if ((r.players || []).length >= 8) return false;
+    if (openRooms.some(function (x) { return x.code === d.id; })) return false;
+    return (r.players || []).some(function (p) { return playerPresentInRoom(p, d.id); });
+  });
+  if (!anyStale && !presenceChanged && !hiddenReturned) return;
   _roomsRenderSig = ""; // force repaint with the new presence state
   processRoomsSnapshot({ forEach: function (fn) {
     _lastRoomsDocs.forEach(function (d) { fn({ id: d.id, data: function () { return d.data; } }); });
@@ -1133,7 +1149,7 @@ function pollLobbyData() {
 }
 var moveSyncPending = 0, moveSyncSettledAt = 0;
 function pollRoom() {
-  if (!roomCode || botMode) return;
+  if (!roomCode || botMode || window._creatingRoom) return;
   var code = roomCode;
   db.collection("rooms").doc(code).get({ source: "server" }).then(function (doc) {
     if (!doc.exists || roomCode !== code) return; // stale response for a room we left
@@ -1155,7 +1171,7 @@ function pollRoom() {
   }).catch(function () {});
 }
 function resyncRoomFromServer(code) {
-  if (!code || roomCode !== code || botMode || spectating) return Promise.resolve(false);
+  if (!code || roomCode !== code || botMode || spectating || window._creatingRoom) return Promise.resolve(false);
   return db.collection("rooms").doc(code).get({ source: "server" }).then(function (doc) {
     if (!doc.exists || roomCode !== code || botMode || spectating) return false;
     var _freshR = doc.data();
@@ -1321,7 +1337,7 @@ function playerGoneEvidence(p, code, hostPresent) {
   var info = (window.playersDir || {})[p.id];
   if (!info) return playersLoaded && joinedAge > 10 * 60 * 1000;
   if (!tsMs(info.onlineAt)) return true; // clean close
-  if (isFreshOnline(info.onlineAt)) return !!((info.roomList && info.roomList.length) || info.room) && !playerPresentInRoom(p, code);
+  if (isFreshOnline(info.onlineAt)) return true; // fresh presence but not in this room (home/bots/other room): gone after joined+continuous grace
   var limit = hostPresent ? 10 * 60 * 1000 : 5 * 60 * 1000;
   return serverNow() - tsMs(info.onlineAt) > limit;
 }
@@ -1345,7 +1361,7 @@ function pruneStalePlayers(code, r) {
   });
   window._staleSeen = window._staleSeen || {};
   players.forEach(function (p) {
-    if (playerPresentInRoom(p, code)) delete window._staleSeen[code + ":" + p.id];
+    if (stale.indexOf(p) === -1) delete window._staleSeen[code + ":" + p.id];
   });
   if (!stale.length) return;
   var now = Date.now();
@@ -1549,6 +1565,7 @@ function renderLiveGames() {
   });
 }
 function watchGame(code) {
+  if (busy.join || busy.create) { toast("Please wait…"); return; }
   // Watching your own game turned you into a spectator in a game you are
   // still playing (and host of): moves blocked,
   // yet Play Again stayed available. Just go back into your game.
@@ -1643,6 +1660,8 @@ function sendInvite(toId) {
   if (room && room.private && room.hostId !== me.id) {
     toast("Only the host can invite players to a private room"); return;
   }
+  if (!room || (room.status !== "lobby" && room.status !== "finished")) { toast("Invites can only be sent from the lobby"); return; }
+  if ((room.players || []).length >= 8) { toast("Your room is full (8 players)"); return; }
   if (invitedIds[toId]) return;
   var inviteToken = Date.now() + Math.random();
   invitedIds[toId] = inviteToken; renderInviteList();
@@ -1679,7 +1698,7 @@ function sendReservation(toId) {
   if (botMode || spectating || (roomCode && room && room.status === "playing")) {
     toast("Finish or leave your game before reserving a player"); return;
   }
-  if (roomCode && room && room.status === "lobby" && (room.players || []).length >= 8) {
+  if (roomCode && room && (room.status === "lobby" || room.status === "finished") && (room.players || []).length >= 8) {
     toast("Your room is full (8 players) — free a seat before reserving"); return;
   }
   if (roomCode && room && room.private && room.hostId !== me.id) {
@@ -1745,6 +1764,7 @@ function expireLocalRequest(code, token) {
   toast("Join request expired — you can request again in 10 seconds");
 }
 function sendJoinRequest(code, hostId, reason) {
+  if (!isLoggedIn()) { toast("Please log in first"); return false; }
   if (hostId === me.id) { joinRoom(code); return true; }
   if (requestedRooms[code]) { toast((reason ? reason + " " : "") + "Request already sent — waiting for the host"); return false; }
   var cooldownLeft = requestCooldownLeftMs(code);
@@ -1919,7 +1939,7 @@ function answerJoinRequest(reqId, accept) {
         throw new Error("That join request was already answered");
       if (serverNow() - tsMs(rq.createdAt) >= JOIN_REQ_TTL_MS)
         throw new Error("That join request expired");
-      if (!accept) { tx.update(reqRef, { status: "declined", toHostId: myId }); return; }
+      if (!accept) { tx.update(reqRef, { status: "declined", toHostId: myId, declinedAt: serverNow() }); return; }
       if (!players.some(function (p) { return p.id === req.fromId; })) {
         if (r.status !== "lobby" && r.status !== "finished") throw new Error("Game already started");
         if (players.length >= 8) throw new Error("Room is full");

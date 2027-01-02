@@ -432,6 +432,7 @@ function saveBotGame() {
     botBluffDecks: window.botBluffDecks, room: room })); } catch (e) {}
 }
 function startBotGame() {
+  if (typeof busy !== "undefined" && (busy.join || busy.create)) { toast("Please wait…"); return; }
   stopVoice(); // voice is for real rooms only, never bot games
   botMode = true;
   var players = [{ id: me.id, name: me.name || "You", username: me.username, photo: me.photo || "" }];

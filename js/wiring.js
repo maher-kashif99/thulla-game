@@ -339,10 +339,11 @@ $("menu-logout").onclick = function () {
 };
 $("leave-lobby").onclick = function () { leaveRoom(true); };
 $("refresh-lobby").onclick = function () { heartbeat(); pollLobbyData(); pollRoom(); toast("Refreshed"); };
-$("leave-game").onclick = function () { if (!botMode && room && room.status === "playing" && !confirm("Leave this game? You will be removed, your cards will be discarded, and the remaining players will continue. No bot will play for you.")) return; leaveRoom(true); };
+$("leave-game").onclick = function () { if (!botMode && !spectating && room && room.status === "playing" && !confirm("Leave this game? You will be removed, your cards will be discarded, and the remaining players will continue. No bot will play for you.")) return; leaveRoom(true); };
 $("result-home").onclick = function () { leaveRoom(true); };
 $("copy-code").onclick = function () {
   if (!roomCode || window._creatingRoom) { toast("Room is being created…"); return; }
+  if (room && room.private && room.hostId !== me.id) { toast("Only the host can share this private room"); return; }
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(roomCode).then(function () {
       toast("Code copied: " + roomCode);
@@ -354,7 +355,7 @@ $("share-code").onclick = function () {
   if (room && room.private && room.hostId !== me.id) {
     toast("Only the host can share this private room"); return;
   }
-  var text = "Join my Thulla game! Open https://maher-kashif99.github.io/thulla-game/?room=" +
+  var text = "Join my " + (room && room.gameType === "bluff" ? "Bluff" : "Thulla") + " game! Open https://maher-kashif99.github.io/thulla-game/?room=" +
     roomCode + " or enter room code: " + roomCode;
   if (navigator.share) navigator.share({ title: "Thulla Game", text: text }).catch(function () {});
   else if (navigator.clipboard) { navigator.clipboard.writeText(text); toast("Invite copied — paste it to friends"); }
@@ -374,6 +375,9 @@ $("invite-accept").onclick = function () {
   if (typeof closeChat === "function") closeChat();
   if (typeof closeProfile === "function") closeProfile();
   if (typeof closeInbox === "function") closeInbox();
+  openDrawer(false);
+  ["howto-overlay","shop-overlay"].forEach(function (id) { var o = $(id); if (o) { o.classList.add("hidden"); o.style.display = "none"; } });
+  var _bo = document.getElementById("bot-options-overlay"); if (_bo) _bo.remove();
   var done = function (ok) {
     if (ok) {
       db.collection("invites").doc(inv.id).update({ status: "accepted" }).catch(function () {});
